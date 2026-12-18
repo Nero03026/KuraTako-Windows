@@ -75,6 +75,8 @@ public class BinaryScannerTests
         TestData.Touch(Path.Combine(scoop, "apps", "mysql-workbench", "current"), @"bin\mysqld.exe"); // not a server package
         Directory.CreateDirectory(Path.Combine(scoop, "apps", "redis", "current")); // no executable
         Directory.CreateDirectory(Path.Combine(scoop, "apps", "memcached")); // no current
+        var failed = Path.Combine(scoop, "apps", "mariadb", "current"); // install failed before Scoop saved the manifest
+        TestData.Touch(failed, @"bin\mariadbd.exe");
 
         var binary = Assert.Single(new BinaryScanner(new StoragePaths(TestData.TempDirectory())).ScanScoop(scoop));
         Assert.Equal(DatabaseEngineType.PostgreSql, binary.Engine);
@@ -82,6 +84,24 @@ public class BinaryScannerTests
         Assert.Equal(BinarySource.Scoop, binary.Source);
         Assert.Equal("postgresql16", binary.PackageName);
         Assert.Equal(Path.Combine(pg, @"bin\psql.exe"), binary.ClientBinaryPath);
+    }
+
+    [Fact]
+    public async Task PicksUpAScoopInstallOnceScoopHasFinishedIt()
+    {
+        var scoop = TestData.TempDirectory();
+        var scanner = new BinaryScanner(new StoragePaths(TestData.TempDirectory()));
+        var current = Path.Combine(scoop, "apps", "mariadb", "current");
+        TestData.Touch(current, @"bin\mariadbd.exe");
+        Assert.Empty(await scanner.ScanAsync([scoop], [], TestContext.Current.CancellationToken));
+
+        // Finishing (or repairing) an install writes inside apps\mariadb only, so the apps folder's own time stays the same.
+        var appsTime = Directory.GetLastWriteTimeUtc(Path.Combine(scoop, "apps"));
+        File.WriteAllText(Path.Combine(current, "scoop-manifest.json"), """{ "version": "13.1.2" }""");
+        Directory.SetLastWriteTimeUtc(Path.Combine(scoop, "apps"), appsTime);
+        var binary = Assert.Single(await scanner.ScanAsync([scoop], [], TestContext.Current.CancellationToken));
+        Assert.Equal("13.1.2", binary.Version);
+        Assert.Equal("mariadb", binary.PackageName);
     }
 
     [Fact]
@@ -156,7 +176,10 @@ public class BinaryScannerTests
         var path = string.Join(Path.PathSeparator, ["relative\\dir", $"\"{onPath}\"", ""]);
 
         Assert.Equal(pathClient, StandaloneClients.Find(DatabaseEngineType.MongoDb, [scoop], path));
-        var scoopClient = TestData.Touch(Path.Combine(scoop, "apps", "mongosh", "current", "bin"), "mongosh.exe");
+        var mongosh = Path.Combine(scoop, "apps", "mongosh", "current");
+        var scoopClient = TestData.Touch(Path.Combine(mongosh, "bin"), "mongosh.exe");
+        Assert.Equal(pathClient, StandaloneClients.Find(DatabaseEngineType.MongoDb, [scoop], path)); // install not finished
+        File.WriteAllText(Path.Combine(mongosh, "scoop-manifest.json"), """{ "version": "2.5.0" }""");
         Assert.Equal(scoopClient, StandaloneClients.Find(DatabaseEngineType.MongoDb, [scoop], path));
 
         Assert.Null(StandaloneClients.Find(DatabaseEngineType.MongoDb, [TestData.TempDirectory()], string.Empty));

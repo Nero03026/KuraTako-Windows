@@ -257,7 +257,7 @@ public sealed class AppState : ObservableObject
             {
                 var res = await Task.Run(() => ProcessRunner.RunAsync(cmd, ScoopCli.Timeout, job.CancellationToken, line => OnUi(() => job.Append(line))));
                 if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"安裝逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
-                if (!res.Succeeded || !done()) { job.Finish(ScoopJobState.Failed, ScoopCli.SummarizeFailure(res.Output)); return; }
+                if (!res.Succeeded || !done()) { job.Finish(ScoopJobState.Failed, ScoopCli.DescribeFailure(res.Output)); return; }
             }
             job.Finish(ScoopJobState.Succeeded, package switch
             {

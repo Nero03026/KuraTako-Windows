@@ -24,10 +24,21 @@ public class ScoopCliTests
         Assert.False(ScoopCli.IsInstalled(root, Package("mariadb")));
 
         TestData.Touch(Path.Combine(root, "apps", "scoop", "current", "bin"), "scoop.ps1");
-        Directory.CreateDirectory(Path.Combine(root, "apps", "mariadb", "current"));
         Assert.True(ScoopCli.IsInstalled(root));
+
+        // A failed install (here: while creating shims) leaves the files and "current" but no manifest yet.
+        var maria = Path.Combine(root, "apps", "mariadb", "current");
+        TestData.Touch(maria, @"bin\mariadbd.exe");
+        Assert.False(ScoopCli.IsInstalled(root, Package("mariadb")));
+        File.WriteAllText(Path.Combine(maria, "scoop-manifest.json"), """{ "version": "13.1.2" }""");
         Assert.True(ScoopCli.IsInstalled(root, Package("mariadb")));
+
+        // Older Scoop names the file manifest.json.
+        var redis = Path.Combine(root, "apps", "redis", "current");
+        Directory.CreateDirectory(redis);
         Assert.False(ScoopCli.IsInstalled(root, Package("redis")));
+        File.WriteAllText(Path.Combine(redis, "manifest.json"), """{ "version": "7.4.2" }""");
+        Assert.True(ScoopCli.IsInstalled(root, Package("redis")));
     }
 
     [Fact]
@@ -78,6 +89,22 @@ public class ScoopCliTests
     }
 
     [Fact]
+    public void ShimFailuresAreSummarizedWithWhatToDo()
+    {
+        // The output of a real failed `scoop install mariadb`, as plain lines.
+        const string output = """
+            [KuraTako] 以 Scoop 安裝 mariadb…
+            Linking ~\scoop\apps\mariadb\current => ~\scoop\apps\mariadb\13.1.2
+            Creating shim for 'aria_chk'.
+            無法辨識 'bin\aria_chk.exe' 詞彙是否為 Cmdlet、函數、指令檔或可執行程式的名稱。
+            Can't shim 'bin\aria_chk.exe': File doesn't exist.
+            """;
+        Assert.Equal("Can't shim 'bin\\aria_chk.exe': File doesn't exist.", ScoopCli.SummarizeFailure(output));
+        Assert.Equal($"Can't shim 'bin\\aria_chk.exe': File doesn't exist. {ScoopCli.ShimFailureHint}", ScoopCli.DescribeFailure(output));
+        Assert.Equal("Couldn't find manifest for 'nope'.", ScoopCli.DescribeFailure("ERROR Couldn't find manifest for 'nope'.\n"));
+    }
+
+    [Fact]
     public async Task PackageScriptRunsAgainstAScoopRoot()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell only exists on Windows.");
@@ -108,7 +135,43 @@ public class ScoopCliTests
         Assert.Equal("Couldn't find manifest for 'broken'.", ScoopCli.SummarizeFailure(result.Output));
     }
 
-    /// <summary>A Scoop root whose scoop.ps1 records the call and creates what a real install would.</summary>
+    [Fact]
+    public async Task PackageScriptReportsEveryStreamAsPlainLines()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell only exists on Windows.");
+        var root = FakeScoopRoot();
+        var shimFail = new ScoopPackage(Models.DatabaseEngineType.MariaDb, "shimfail", "main", "x", "x");
+
+        var lines = new List<string>();
+        var result = await ProcessRunner.RunAsync(ScoopCli.InstallPackage(root, shimFail, ScoopCli.PowerShellPath()), TimeSpan.FromMinutes(1),
+            TestContext.Current.CancellationToken, lines.Add);
+
+        // Without the merge, Write-Host and error records also came as one CLIXML line on stderr at the very end.
+        Assert.Equal(1, result.ExitCode);
+        Assert.DoesNotContain(lines, l => l.Contains("CLIXML", StringComparison.Ordinal) || l.Contains("<Objs", StringComparison.Ordinal));
+        Assert.Contains("Checking hash of mariadb.zip... OK.", lines);
+        Assert.Contains("this error is plain text", lines);
+        Assert.Equal("Can't shim 'bin\\aria_chk.exe': File doesn't exist.", lines[^1]);
+        Assert.StartsWith("Can't shim 'bin\\aria_chk.exe': File doesn't exist. ", ScoopCli.DescribeFailure(result.Output));
+        Assert.False(ScoopCli.IsInstalled(root, shimFail));
+    }
+
+    [Fact]
+    public async Task PackageScriptReportsTerminatingErrorsAsPlainLines()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell only exists on Windows.");
+        var root = FakeScoopRoot();
+        var throws = new ScoopPackage(Models.DatabaseEngineType.Redis, "throws", "main", "x", "x");
+
+        var result = await ProcessRunner.RunAsync(ScoopCli.InstallPackage(root, throws, ScoopCli.PowerShellPath()), TimeSpan.FromMinutes(1),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.DoesNotContain("CLIXML", result.Output);
+        Assert.Equal("下載中斷 中文", ScoopCli.SummarizeFailure(result.Output));
+    }
+
+    /// <summary>A Scoop root whose scoop.ps1 records the call and creates what a real install (or a failing one) would.</summary>
     private static string FakeScoopRoot()
     {
         var root = TestData.TempDirectory();
@@ -120,7 +183,17 @@ public class ScoopCliTests
                 'install' {
                     $name = ($args[1] -split '/')[-1]
                     if ($name -eq 'broken') { Write-Output "ERROR Couldn't find manifest for 'broken'."; exit 1 }
-                    New-Item -ItemType Directory -Force (Join-Path $root "apps\$name\current") | Out-Null
+                    if ($name -eq 'throws') { throw '下載中斷 中文' }
+                    $current = New-Item -ItemType Directory -Force (Join-Path $root "apps\$name\current")
+                    if ($name -eq 'shimfail') {
+                        # What Scoop does when a file to shim is not there: Write-Host progress, an error record, abort.
+                        Write-Host 'Checking hash of mariadb.zip... ' -NoNewline
+                        Write-Host 'OK.' -ForegroundColor Green
+                        Write-Error 'this error is plain text'
+                        Write-Host "Can't shim 'bin\aria_chk.exe': File doesn't exist." -ForegroundColor Red
+                        exit 1
+                    }
+                    Set-Content -LiteralPath (Join-Path $current 'scoop-manifest.json') -Value '{ "version": "1.0" }'
                 }
                 'bucket' { New-Item -ItemType Directory -Force (Join-Path $root "buckets\$($args[2])") | Out-Null }
             }

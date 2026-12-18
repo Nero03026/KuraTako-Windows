@@ -12,13 +12,31 @@ public static class ScoopCli
     public static readonly TimeSpan Timeout = TimeSpan.FromMinutes(30);
 
     private static readonly SearchValues<string> FailureSearch =
-        SearchValues.Create(["error", "abort", "fail", "couldn't", "could not", "denied", "無法", "失敗"], StringComparison.OrdinalIgnoreCase);
+        SearchValues.Create(["error", "abort", "fail", "couldn't", "could not", "can't", "cannot", "denied", "無法", "失敗"], StringComparison.OrdinalIgnoreCase);
+
+    private static readonly string[] ManifestNames = ["scoop-manifest.json", "manifest.json"];
 
     public static string UserRoot() => UserRoot(Environment.GetEnvironmentVariable("SCOOP"), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     public static string UserRoot(string? scoopVar, string profile) => string.IsNullOrWhiteSpace(scoopVar) ? Path.Combine(profile, "scoop") : scoopVar.Trim();
     public static string ScriptPath(string root) => Path.Combine(root, "apps", "scoop", "current", "bin", "scoop.ps1");
     public static bool IsInstalled(string root) => File.Exists(ScriptPath(root));
-    public static bool IsInstalled(string root, ScoopPackage package) => Directory.Exists(Path.Combine(root, "apps", package.Name, "current"));
+    public static bool IsInstalled(string root, ScoopPackage package) => ManifestPath(Path.Combine(root, "apps", package.Name, "current")) is not null;
+
+    /// <summary>
+    /// The manifest Scoop saves into an app's version folder as the last step of an install (scoop-manifest.json;
+    /// manifest.json in older Scoop). Without it Scoop counts the app as a failed install, even when its files and
+    /// "current" link are in place (a failure while creating shims leaves exactly that), and the next
+    /// <c>scoop install</c> removes it before installing again.
+    /// </summary>
+    public static string? ManifestPath(string versionDirectory)
+    {
+        foreach (var name in ManifestNames)
+        {
+            var path = Path.Combine(versionDirectory, name);
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
     public static string PowerShellPath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
 
     public static CommandSpec InstallScoop(string root, string powerShell) => Script(root, powerShell, $$"""
@@ -32,9 +50,10 @@ public static class ScoopCli
         Write-Output {{Step("下載 Scoop 官方安裝程式（get.scoop.sh）…")}}
         $installer = Join-Path ([IO.Path]::GetTempPath()) ('kuratako-scoop-' + [guid]::NewGuid().ToString('N') + '.ps1')
         Invoke-WebRequest -UseBasicParsing -Uri {{Quote(InstallerUrl)}} -OutFile $installer
-        try { $global:LASTEXITCODE = 0; & $installer -ScoopDir {{Quote(root)}}; $code = $LASTEXITCODE } finally { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }
-        if ($code) { exit $code }
+        # From here as in a console: with 'Stop', anything a native command writes to stderr would end the merged call.
         $ErrorActionPreference = 'Continue'
+        try { $global:LASTEXITCODE = 0; & $installer -ScoopDir {{Quote(root)}} *>&1 | Write-PlainLine; $code = $LASTEXITCODE } finally { Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }
+        if ($code) { exit $code }
         $scoop = {{Quote(ScriptPath(root))}}
         if (-not (Test-Path -LiteralPath $scoop)) { Write-Output {{Step("安裝程式已結束，但找不到 scoop.ps1。")}}; exit 1 }
         {{EnsureGit("Scoop 更新套件清單需要")}}
@@ -47,7 +66,7 @@ public static class ScoopCli
             if (-not (Test-Path -LiteralPath {{Quote(Path.Combine(root, "buckets", package.Bucket))}})) {
                 {{EnsureGit($"新增 {package.Bucket} bucket 需要")}}
                 Write-Output {{Step($"新增 Scoop 的 {package.Bucket} bucket…")}}
-                & $scoop bucket add {{Quote(package.Bucket)}}
+                & $scoop bucket add {{Quote(package.Bucket)}} *>&1 | Write-PlainLine
                 if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
             """;
@@ -58,7 +77,7 @@ public static class ScoopCli
             $scoop = {{Quote(ScriptPath(root))}}
             {{bucketStep}}
             Write-Output {{Step($"以 Scoop 安裝 {spec}…")}}
-            & $scoop install {{Quote(spec)}}
+            & $scoop install {{Quote(spec)}} *>&1 | Write-PlainLine
             exit $LASTEXITCODE
             """);
     }
@@ -79,6 +98,18 @@ public static class ScoopCli
         return fallback.IsEmpty ? "沒有任何輸出。" : StripLevelTag(fallback);
     }
 
+    /// <summary>The failure line, followed by what to do when the failure has a known remedy.</summary>
+    public static string DescribeFailure(string output)
+    {
+        var summary = SummarizeFailure(output);
+        return summary.StartsWith("Can't shim ", StringComparison.OrdinalIgnoreCase) ? $"{summary} {ShimFailureHint}" : summary;
+    }
+
+    // Scoop checks each file to shim right after extracting it; an antivirus still scanning the new executables can
+    // hide one for that moment although it is there (the case this was found with ran ESET). The next install cleans
+    // up the failed one first and usually passes.
+    internal const string ShimFailureHint = "剛解壓縮的檔案暫時無法讀取，可能是防毒軟體正在掃描新檔案。請再按一次「安裝」：Scoop 會先清除這次未完成的安裝，再重新安裝。";
+
     private static bool IsCliXml(ReadOnlySpan<char> line) =>
         line.Equals("#< CLIXML", StringComparison.Ordinal) || (line.StartsWith("<Objs ", StringComparison.Ordinal) && line.EndsWith("</Objs>", StringComparison.Ordinal));
 
@@ -88,16 +119,38 @@ public static class ScoopCli
 
     public static string DecodeScript(CommandSpec command) => Encoding.Unicode.GetString(Convert.FromBase64String(command.Arguments[^1]));
 
+    // Without a console (ProcessRunner starts it with CreateNoWindow), Windows PowerShell run with -EncodedCommand also
+    // writes Write-Host, error and progress records to stderr as one CLIXML block that only ends when the process does,
+    // and error records reach stdout in no other form. So every call that may write them is merged into output (*>&1)
+    // and turned into plain lines by Write-PlainLine, in order and as they happen; the trap does the same for a
+    // terminating error of the script itself.
     private const string Preamble = """
         [Console]::OutputEncoding = [Text.Encoding]::UTF8
         $ProgressPreference = 'SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        trap { Write-Output ('ERROR ' + $_.Exception.Message); exit 1 }
+        function Write-PlainLine {
+            begin { $pending = '' }
+            process {
+                $item = $_
+                if ($item -is [Management.Automation.InformationRecord] -and $item.MessageData -is [Management.Automation.HostInformationMessage]) {
+                    # Write-Host -NoNewline: joined with what follows, as a console shows it.
+                    if ($item.MessageData.NoNewLine) { $pending += $item.MessageData.Message; return }
+                    $text = $item.MessageData.Message
+                }
+                elseif ($item -is [Management.Automation.ErrorRecord]) { $text = $item.Exception.Message }
+                else { $text = "$item" }
+                Write-Output ($pending + $text)
+                $pending = ''
+            }
+            end { if ($pending) { Write-Output $pending } }
+        }
         """;
 
     private static string EnsureGit(string reason) => $$"""
         if (-not (Get-Command git -CommandType Application -ErrorAction Ignore)) {
             Write-Output {{Step($"安裝 Git（{reason}）…")}}
-            & $scoop install git
+            & $scoop install git *>&1 | Write-PlainLine
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
         }
         """;
