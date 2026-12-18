@@ -109,6 +109,9 @@ zhtw.UninstalledAll=%1 已從您的電腦移除。%n%n資料庫實例、設定�
 zhtw.AdditionalIcons=其他捷徑：
 zhtw.CloseAppBeforeUninstall=KuraTako 正在執行。%n%n請先結束 KuraTako，再按「重試」繼續解除安裝。
 
+; Offers to remove Scoop after uninstalling (default No). Outside [Code], where ";" does not start a comment.
+#include "ScoopRemoval.iss"
+
 [Code]
 // The uninstaller has no Restart Manager support (only Setup does, via CloseApplications), so it checks the
 // mutex the app holds while running (App.RunningMutexName in src/KuraTako.App/App.xaml.cs) and waits for the

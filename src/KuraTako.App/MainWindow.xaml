@@ -22,20 +22,37 @@
       <NavigationView.PaneFooter>
         <StackPanel x:Name="PaneFooterPanel" Margin="12,4,12,8" Spacing="6">
           <TextBlock x:Name="RunningSummary" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-          <StackPanel x:Name="BulkButtons" Orientation="Horizontal" Spacing="6">
+          <!-- Open pane: start / stop side by side, 關店 underneath at full width. Compact pane: one column of icons. -->
+          <Grid x:Name="BulkButtons" ColumnSpacing="6" RowSpacing="6">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Button x:Name="StartAllButton" Click="OnStartAll" ToolTipService.ToolTip="啟動全部" AutomationProperties.Name="全部啟動">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <FontIcon x:Name="StartAllIcon" Glyph="&#xE768;" FontSize="12" />
                 <TextBlock x:Name="StartAllLabel" Text="全部啟動" />
               </StackPanel>
             </Button>
-            <Button x:Name="StopAllButton" Click="OnStopAll" ToolTipService.ToolTip="停止全部" AutomationProperties.Name="全部停止">
+            <Button x:Name="StopAllButton" Grid.Column="1" Click="OnStopAll" ToolTipService.ToolTip="停止全部" AutomationProperties.Name="全部停止">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <FontIcon x:Name="StopAllIcon" Glyph="&#xE71A;" FontSize="12" />
                 <TextBlock x:Name="StopAllLabel" Text="全部停止" />
               </StackPanel>
             </Button>
-          </StackPanel>
+            <Button x:Name="CloseShopButton" Grid.Row="1" Grid.ColumnSpan="2" Click="OnCloseShop"
+                    ToolTipService.ToolTip="關店：停止所有資料庫並結束 KuraTako" AutomationProperties.Name="關店">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon x:Name="CloseShopIcon" Glyph="&#xE7E8;" FontSize="12" />
+                <TextBlock x:Name="CloseShopLabel" Text="關店" />
+              </StackPanel>
+            </Button>
+          </Grid>
         </StackPanel>
       </NavigationView.PaneFooter>
 
