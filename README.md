@@ -10,6 +10,15 @@
 > [!NOTE]
 > 本專案為 [KuraTako（macOS 版）](https://github.com/Nero03026/KuraTako) 的 Windows 移植版本，目前處於**早期開發階段**：已能從 Scoop 或自訂資料夾的執行檔建立、啟動、停止資料庫實例；版本下載、系統匣圖示等功能尚未完成。Windows 版的設計決策請參閱 [SPEC.md](SPEC.md)。
 
+## 安裝
+
+目前尚未發佈正式版本。每次 CI 建置都會產生安裝程式（GitHub Actions → 該次執行 → Artifacts → `KuraTako-setup`），也可以自行建置（見下方「開發」）：
+
+- `KuraTako-<版本>-win-x64-setup.exe`：一般 Intel／AMD 電腦
+- `KuraTako-<版本>-win-arm64-setup.exe`：ARM 電腦（例如 Snapdragon）
+
+安裝不需要系統管理員權限，程式會裝到 `%LOCALAPPDATA%\Programs\KuraTako` 並建立開始功能表捷徑，可在「設定 → 應用程式」解除安裝。解除安裝不會刪除資料庫實例與設定（`%LOCALAPPDATA%\KuraTako`）。安裝程式尚未簽章，SmartScreen 若顯示「Windows 已保護您的電腦」，請按「其他資訊」→「仍要執行」。
+
 ## 技術棧
 
 - **C# / .NET 10** + **WinUI 3**（Windows App SDK，unpackaged、隨附執行環境，使用者不需另外安裝）
@@ -24,6 +33,7 @@ src/
 └── KuraTako.App/         # WinUI 3 介面與 Windows 專用功能（Port 佔用查詢、終端機）；僅能在 Windows 上建置
 tests/
 └── KuraTako.Core.Tests/  # xUnit v3 測試
+installer/                # Inno Setup 安裝程式（KuraTako.iss）
 ```
 
 ## 開發
@@ -34,6 +44,7 @@ tests/
 dotnet test --project tests/KuraTako.Core.Tests          # 核心測試（任何作業系統）
 dotnet build src/KuraTako.App -p:Platform=x64 -r win-x64  # 建置 App（Windows）
 dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64
+dotnet build installer -c Release -p:Platform=x64          # 建置安裝程式（Windows），輸出到 artifacts\installer\
 ```
 
 開發時可設定環境變數 `KURATAKO_HOME` 指向另一個資料夾，App 的設定與所有實例都會放在那裡，不會影響 `%LOCALAPPDATA%\KuraTako`：
@@ -43,7 +54,7 @@ $env:KURATAKO_HOME = "$env:TEMP\kuratako-dev"
 dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64
 ```
 
-每次推送到 `main` 時，GitHub Actions 會在 Windows 上執行測試、建置 x64 與 ARM64，並提供可下載的 x64 建置成品（Actions → 該次執行 → Artifacts）。
+每次推送到 `main` 或開啟 PR 時，GitHub Actions 會在 Windows 上執行測試，並建置 x64 與 ARM64 安裝程式供下載（Actions → 該次執行 → Artifacts → `KuraTako-setup`）。
 
 ## 本機資料存放結構
 
