@@ -38,3 +38,4 @@ dotnet build installer -c Release -p:Platform=x64                    # Windows o
 
 - Zero-admin and loopback-only are hard rules: no Windows services, no HKLM writes, configs bind `127.0.0.1`.
 - Conventional Commits (`feat:`, `fix:`, `docs:` …); messages may be in Chinese. Keep `CHANGELOG.md` `[Unreleased]` updated.
+- Releasing: set `<Version>` in `Directory.Build.props`, move the `[Unreleased]` entries under `## [x.y.z] - <date>` (and update the link references at the end of `CHANGELOG.md`), merge, then push the tag `vx.y.z`. `release.yml` publishes the GitHub Release from that tag; it fails if the tag does not match `<Version>`.

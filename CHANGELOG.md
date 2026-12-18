@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-18
+
 ### 新增
 - 建立 .NET 10 + WinUI 3 專案架構（`KuraTako.Core`、`KuraTako.App`、`KuraTako.Core.Tests`）
 - 從 macOS 版移植核心模型：引擎中繼資料、語意化版本、實例與偏好設定、遠端 manifest（JSON 格式與 macOS 版相容）
@@ -25,6 +27,7 @@
 - MongoDB 實例找不到 `mongosh` 時，可直接在實例頁面以 Scoop 安裝
 - 歡迎頁依目前狀態引導下一步（安裝 Scoop → 安裝資料庫 → 建立實例）
 - 自訂標題列，與 Mica 背景融為一體
+- GitHub Release 自動發布：推送版本 tag 時建置 x64 與 ARM64 的安裝程式與免安裝 ZIP，附上 SHA-256 雜湊值，發佈說明取自本檔
 - Windows 安裝程式（Inno Setup）：x64 與 ARM64 各一個，不需要系統管理員權限，安裝到 `%LOCALAPPDATA%\Programs\KuraTako`；精靈為繁體中文並跟隨系統深淺色。升級時會自動關閉執行中的 KuraTako（依設定停止資料庫）；解除安裝時若 App 仍在執行，會先請使用者結束，資料目錄一律保留。CI 會建置並上傳兩個安裝程式
 - 屬性測試（Property-Based Testing）：將歷史修復與隱含不變量轉換為 26 組自動縮減屬性測試（涵蓋路徑安全、設定檔與 PowerShell 跳脫、BSON／OP_MSG 與 RESP 模糊測試、UTF-8／ANSI 串流分塊、錯誤摘要與 UI／安裝程式靜態不變量）
 
@@ -42,3 +45,6 @@
 - 以輔助工具（螢幕閱讀器、UI 自動化）讀取日誌分頁時 App 卡死的問題：日誌行改為各自獨立的物件，不再以字串比對；版本中心的 Scoop 安裝日誌一併改為 `LogLine` 物件，並修正實例日誌關鍵字篩選清單未隨上限移除舊行的問題
 - 協定與資料安全邊界：修正 BSON 解析整數溢位、巢狀越界讀取、日期超出範圍、字串缺少 NUL 結尾與無上限遞迴堆疊溢位，以及 OP_MSG 檔頭長度校驗；修正 RESP Bulk 字串長度溢位與結尾 CRLF 檢查
 - 行程與檔案安全邊界：修正 `StartAsync` 取消時洩漏子行程與併發啟動競態、修正 `InstanceRepository.LoadInstances` 因非標準 GUID 資料夾別名重複載入實例、修正 `AnsiText.Strip` 依 ECMA-48 處理非英文字母終止碼、修正 `ScoopCli.SummarizeFailure` 受 PowerShell CLIXML 干擾、修正 MySQL／MariaDB 設定檔路徑雙引號跳脫與 Unicode 換行／控制字元過濾、修正 `BinaryScanner.ScanAsync` 路徑未正規化導致重複項目
+
+[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Nero03026/KuraTako-Windows/releases/tag/v0.1.0

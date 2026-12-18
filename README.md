@@ -12,10 +12,11 @@
 
 ## 安裝
 
-目前尚未發佈正式版本。每次 CI 建置都會產生安裝程式（GitHub Actions → 該次執行 → Artifacts → `KuraTako-setup`），也可以自行建置（見下方「開發」）：
+從 [Releases](https://github.com/Nero03026/KuraTako-Windows/releases/latest) 下載最新版本：
 
 - `KuraTako-<版本>-win-x64-setup.exe`：一般 Intel／AMD 電腦
 - `KuraTako-<版本>-win-arm64-setup.exe`：ARM 電腦（例如 Snapdragon）
+- `KuraTako-<版本>-win-<x64|arm64>.zip`：免安裝版，解壓縮後執行 `KuraTako.exe`
 
 安裝不需要系統管理員權限，程式會裝到 `%LOCALAPPDATA%\Programs\KuraTako` 並建立開始功能表捷徑，可在「設定 → 應用程式」解除安裝。解除安裝不會刪除資料庫實例與設定（`%LOCALAPPDATA%\KuraTako`）。安裝程式尚未簽章，SmartScreen 若顯示「Windows 已保護您的電腦」，請按「其他資訊」→「仍要執行」。
 
