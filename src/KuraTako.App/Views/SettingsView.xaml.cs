@@ -16,50 +16,37 @@ public sealed partial class SettingsView : UserControl
         _state = state;
         InitializeComponent();
 
-        var settings = state.Settings;
-        QuitBehaviorRadios.SelectedIndex = settings.QuitBehavior == QuitBehavior.StopAll ? 0 : 1;
+        var s = state.Settings;
+        QuitBehaviorRadios.SelectedIndex = s.QuitBehavior == QuitBehavior.StopAll ? 0 : 1;
         TerminalCombo.SelectedItem = TerminalCombo.Items.OfType<ComboBoxItem>()
-            .FirstOrDefault(i => string.Equals((string)i.Tag, settings.PreferredTerminal, StringComparison.OrdinalIgnoreCase))
-            ?? TerminalCombo.Items[0];
-        ScoopSwitch.IsOn = settings.AutoScanScoop;
-        ScoopPromptSwitch.IsOn = settings.PromptInstallScoop;
+            .FirstOrDefault(i => string.Equals((string)i.Tag, s.PreferredTerminal, StringComparison.OrdinalIgnoreCase)) ?? TerminalCombo.Items[0];
+        ScoopSwitch.IsOn = s.AutoScanScoop;
+        ScoopPromptSwitch.IsOn = s.PromptInstallScoop;
         DataDirText.Text = state.Paths.BaseDirectory;
         var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
         VersionText.Text = $"KuraTako for Windows {version.Split('+')[0]}";
 
-        // Attached only now, and each handler ignores a value equal to the saved one: WinUI may raise these
-        // events for the initial values above, and merely opening this page must not save settings or rescan.
-        QuitBehaviorRadios.SelectionChanged += OnQuitBehaviorChanged;
-        TerminalCombo.SelectionChanged += OnTerminalChanged;
-        ScoopSwitch.Toggled += OnScoopToggled;
-        ScoopPromptSwitch.Toggled += OnScoopPromptToggled;
-    }
-
-    private void OnQuitBehaviorChanged(object sender, SelectionChangedEventArgs e)
-    {
-        var behavior = QuitBehaviorRadios.SelectedIndex == 1 ? QuitBehavior.KeepRunning : QuitBehavior.StopAll;
-        if (behavior != _state.Settings.QuitBehavior) _state.SaveSettings(_state.Settings with { QuitBehavior = behavior });
-    }
-
-    private void OnTerminalChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (TerminalCombo.SelectedItem is not ComboBoxItem { Tag: string terminal } ||
-            string.Equals(terminal, _state.Settings.PreferredTerminal, StringComparison.OrdinalIgnoreCase))
-            return;
-        _state.SaveSettings(_state.Settings with { PreferredTerminal = terminal });
-    }
-
-    private async void OnScoopToggled(object sender, RoutedEventArgs e)
-    {
-        if (ScoopSwitch.IsOn == _state.Settings.AutoScanScoop) return;
-        _state.SaveSettings(_state.Settings with { AutoScanScoop = ScoopSwitch.IsOn });
-        await _state.RescanBinariesAsync();
-    }
-
-    private void OnScoopPromptToggled(object sender, RoutedEventArgs e)
-    {
-        if (ScoopPromptSwitch.IsOn == _state.Settings.PromptInstallScoop) return;
-        _state.SaveSettings(_state.Settings with { PromptInstallScoop = ScoopPromptSwitch.IsOn });
+        QuitBehaviorRadios.SelectionChanged += (_, _) =>
+        {
+            var b = QuitBehaviorRadios.SelectedIndex == 1 ? QuitBehavior.KeepRunning : QuitBehavior.StopAll;
+            if (b != _state.Settings.QuitBehavior) _state.SaveSettings(_state.Settings with { QuitBehavior = b });
+        };
+        TerminalCombo.SelectionChanged += (_, _) =>
+        {
+            if (TerminalCombo.SelectedItem is ComboBoxItem { Tag: string t } && !string.Equals(t, _state.Settings.PreferredTerminal, StringComparison.OrdinalIgnoreCase))
+                _state.SaveSettings(_state.Settings with { PreferredTerminal = t });
+        };
+        ScoopSwitch.Toggled += async (_, _) =>
+        {
+            if (ScoopSwitch.IsOn == _state.Settings.AutoScanScoop) return;
+            _state.SaveSettings(_state.Settings with { AutoScanScoop = ScoopSwitch.IsOn });
+            await _state.RescanBinariesAsync();
+        };
+        ScoopPromptSwitch.Toggled += (_, _) =>
+        {
+            if (ScoopPromptSwitch.IsOn != _state.Settings.PromptInstallScoop)
+                _state.SaveSettings(_state.Settings with { PromptInstallScoop = ScoopPromptSwitch.IsOn });
+        };
     }
 
     private void OnOpenDataDir(object sender, RoutedEventArgs e) => Shell.OpenFolder(_state.Paths.BaseDirectory);
