@@ -15,6 +15,7 @@ dotnet test --project tests/KuraTako.Core.Tests                     # all tests 
 dotnet test --project tests/KuraTako.Core.Tests --filter-method "*RejectsUnsafeVersions*"   # single test
 dotnet build src/KuraTako.App -p:Platform=x64 -r win-x64            # Windows only
 dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64    # Windows only
+dotnet build installer -c Release -p:Platform=x64                    # Windows only: publishes the App, then builds artifacts/installer/*-setup.exe
 ```
 
 - Tests run on Microsoft.Testing.Platform (opted in via `global.json`), so use `dotnet test --project …`, not the old VSTest syntax.
@@ -30,6 +31,7 @@ dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64    # Windows on
 - **JSON**: all persistence goes through `KuraTakoJson.Options` (camelCase, readable non-ASCII). Enum wire names are fixed with `[JsonStringEnumMemberName]` and match the macOS app and the shared manifest schema (`"mysql"`, `"postgresql"`, …); don't rename them. `RemoteManifest` must keep parsing macOS-format manifests.
 - **Paths**: build every path through `StoragePaths` / `InstanceDirectoryLayout` (root `%LOCALAPPDATA%\KuraTako`). Any externally supplied path component (manifest versions) must go through `StoragePaths.ManagedBinaryDirectory` / `PathSafety.IsSafePathComponent`, which applies Windows filename rules on every OS.
 - **Escaping**: user-supplied values in config files, URLs or terminal commands go through `SafeFormat` (`EscapeDoubleQuotedConfig`, `PercentEncodeUserInfo`, `PowerShellQuote`). Launch processes with `ProcessStartInfo.ArgumentList`, never a concatenated command line.
+- **Installer**: `installer/KuraTako.iss` (Inno Setup 7; the compiler comes from the `Tools.InnoSetup` package), per-user (`PrivilegesRequired=lowest`) like the App. Never change its `AppId`. The uninstaller finds a running App through the `KuraTako.Running` mutex created in `App.xaml.cs`; keep the two names in step. Not part of `KuraTako.slnx`, so building the solution doesn't publish.
 - **App**: WinUI 3, unpackaged (`WindowsPackageType=None`) and self-contained, so no MSIX identity: APIs that require package identity (e.g. `ApplicationData`, some notifications) are unavailable. `app.manifest` pins `asInvoker`; never add elevation.
 
 ## Conventions

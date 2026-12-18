@@ -7,10 +7,19 @@ namespace KuraTako.App;
 
 public partial class App : Application
 {
+    /// <summary>
+    /// Held while the app runs so the uninstaller can tell that KuraTako is open and ask the user to close it
+    /// first (installer/KuraTako.iss checks this name; keep the two in step). Setup does not need it: it finds
+    /// and closes the app through Restart Manager. Kept in a field so it lives until the process exits.
+    /// </summary>
+    public const string RunningMutexName = "KuraTako.Running";
+
+    private static Mutex? s_runningMutex;
     private MainWindow? _window;
 
     public App()
     {
+        s_runningMutex = new Mutex(initiallyOwned: false, RunningMutexName);
         InitializeComponent();
         UnhandledException += (_, e) => WriteCrashLog(e.Exception, e.Message);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => WriteCrashLog(e.ExceptionObject as Exception, "AppDomain");

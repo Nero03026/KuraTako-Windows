@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.Build.NoTargets/3.7.134">
+  <!--
+    Builds the Windows installer:
+      dotnet build installer -c Release -p:Platform=x64      (or -p:Platform=ARM64)
+    1. publishes KuraTako.App (Release, self-contained) for the platform into artifacts\publish\win-<arch>
+    2. compiles KuraTako.iss with Inno Setup, restored from NuGet (Tools.InnoSetup), so nothing has to be
+       installed on the machine
+    Output: artifacts\installer\KuraTako-<version>-win-<arch>-setup.exe
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
+    <InstallerArch>$(Platform.ToLowerInvariant())</InstallerArch>
+    <InstallerRid>win-$(InstallerArch)</InstallerRid>
+    <AppProject>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\src\KuraTako.App\KuraTako.App.csproj'))</AppProject>
+    <ArtifactsRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\artifacts'))</ArtifactsRoot>
+    <AppPublishDir>$(ArtifactsRoot)\publish\$(InstallerRid)</AppPublishDir>
+    <InstallerOutputDir>$(ArtifactsRoot)\installer</InstallerOutputDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Provides $(InnoSetupCompiler). -->
+    <PackageReference Include="Tools.InnoSetup" />
+  </ItemGroup>
+
+  <Target Name="BuildInstaller" AfterTargets="Build">
+    <Error Condition="'$(InstallerArch)' != 'x64' and '$(InstallerArch)' != 'arm64'"
+           Text="The installer is built per platform: pass -p:Platform=x64 or -p:Platform=ARM64." />
+    <!-- Always ship a Release build, whatever configuration this project is built in. A clean folder keeps
+         files from an earlier publish out of the installer. -->
+    <RemoveDir Directories="$(AppPublishDir)" />
+    <Exec Command="dotnet publish &quot;$(AppProject)&quot; -c Release -p:Platform=$(Platform) -r $(InstallerRid) -o &quot;$(AppPublishDir)&quot; --nologo" />
+    <Exec Command="&quot;$(InnoSetupCompiler)&quot; /Q &quot;/DAppVersion=$(Version)&quot; &quot;/DArch=$(InstallerArch)&quot; &quot;/DSourceDir=$(AppPublishDir)&quot; &quot;/O$(InstallerOutputDir)&quot; &quot;$(MSBuildThisFileDirectory)KuraTako.iss&quot;" />
+    <Message Importance="high" Text="KuraTako.Installer -> $(InstallerOutputDir)\KuraTako-$(Version)-win-$(InstallerArch)-setup.exe" />
+  </Target>
+</Project>
