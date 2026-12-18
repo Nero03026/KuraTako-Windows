@@ -9,10 +9,15 @@
     <RootNamespace>KuraTako.App</RootNamespace>
     <AssemblyName>KuraTako</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Embedded in KuraTako.exe (Explorer, pinned taskbar); MainWindow also passes it to AppWindow.SetIcon for the title bar. -->
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
     <Platforms>x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- Still unpackaged: this only loads the single-project tooling whose targets copy KuraTako.pri and the
+         compiled .xbf files into `dotnet publish` output. Without it the published app crashes at startup. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
   </PropertyGroup>

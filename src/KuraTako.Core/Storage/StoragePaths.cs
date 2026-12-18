@@ -30,6 +30,8 @@ public sealed class StoragePaths
     public string InstancesDirectory => Path.Combine(BaseDirectory, "instances");
     public string SettingsFile => Path.Combine(BaseDirectory, "settings.json");
     public string CachedManifestFile => Path.Combine(CacheDirectory, "manifest.json");
+    /// <summary>Unhandled app exceptions, appended; for bug reports.</summary>
+    public string CrashLogFile => Path.Combine(BaseDirectory, "crash.log");
 
     public InstanceDirectoryLayout InstanceLayout(Guid id) =>
         new(Path.Combine(InstancesDirectory, id.ToString("D")));

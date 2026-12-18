@@ -5,21 +5,86 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="KuraTako">
 
-  <NavigationView
-      x:Name="Nav"
-      PaneDisplayMode="Left"
-      IsBackButtonVisible="Collapsed"
-      IsSettingsVisible="True"
-      PaneTitle="資料庫引擎"
-      SelectionChanged="OnSelectionChanged">
-    <ScrollViewer Padding="32,24">
-      <StackPanel Spacing="8">
-        <TextBlock x:Name="HeaderText" Style="{StaticResource TitleTextBlockStyle}" Text="KuraTako" />
-        <TextBlock x:Name="DetailText" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap"
-                   Text="One dock, all DBs. 請從左側選擇資料庫引擎。" />
-        <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.6"
-                   Text="Windows 版開發中：目前僅顯示引擎資訊，尚未能建立與啟動實例。" />
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+
+    <!-- Content extends into the title bar so the Mica backdrop runs edge to edge; this is the drag area. -->
+    <Grid x:Name="AppTitleBar" Height="32">
+      <StackPanel Orientation="Horizontal" Spacing="10" Margin="16,0,0,0" VerticalAlignment="Center">
+        <Image Source="ms-appx:///Assets/AppIconSmall.png" Width="16" Height="16" />
+        <TextBlock x:Name="AppTitleText" Text="KuraTako" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
       </StackPanel>
-    </ScrollViewer>
-  </NavigationView>
+    </Grid>
+
+    <NavigationView
+        x:Name="Nav"
+        Grid.Row="1"
+        IsTitleBarAutoPaddingEnabled="False"
+        PaneDisplayMode="Left"
+        OpenPaneLength="280"
+        IsBackButtonVisible="Collapsed"
+        IsSettingsVisible="True"
+        PaneTitle="資料庫實例"
+        SelectionChanged="OnSelectionChanged"
+        ItemInvoked="OnItemInvoked">
+
+      <NavigationView.PaneFooter>
+        <!-- MainWindow.UpdatePaneFooter switches this to stacked icon-only buttons when the pane is collapsed. -->
+        <StackPanel x:Name="PaneFooterPanel" Margin="12,4,12,8" Spacing="6">
+          <TextBlock x:Name="RunningSummary" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7"
+                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+          <StackPanel x:Name="BulkButtons" Orientation="Horizontal" Spacing="6">
+            <Button x:Name="StartAllButton" Click="OnStartAll" ToolTipService.ToolTip="啟動全部" AutomationProperties.Name="全部啟動">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon x:Name="StartAllIcon" Glyph="&#xE768;" FontSize="12" />
+                <TextBlock x:Name="StartAllLabel" Text="全部啟動" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="StopAllButton" Click="OnStopAll" ToolTipService.ToolTip="停止全部" AutomationProperties.Name="全部停止">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon x:Name="StopAllIcon" Glyph="&#xE71A;" FontSize="12" />
+                <TextBlock x:Name="StopAllLabel" Text="全部停止" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </StackPanel>
+      </NavigationView.PaneFooter>
+
+      <NavigationView.FooterMenuItems>
+        <NavigationViewItem x:Name="NewInstanceItem" Content="新增實例" SelectsOnInvoked="False">
+          <NavigationViewItem.Icon>
+            <FontIcon Glyph="&#xE710;" />
+          </NavigationViewItem.Icon>
+        </NavigationViewItem>
+        <NavigationViewItem x:Name="VersionCenterItem" Content="版本中心">
+          <NavigationViewItem.Icon>
+            <FontIcon Glyph="&#xE7B8;" />
+          </NavigationViewItem.Icon>
+        </NavigationViewItem>
+      </NavigationView.FooterMenuItems>
+
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <InfoBar x:Name="Banner" Margin="24,12,24,0" IsOpen="False" />
+        <ContentControl x:Name="ContentHost" Grid.Row="1"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+      </Grid>
+    </NavigationView>
+
+    <!-- Shown while quitting waits for databases to stop or a Scoop install to wind down. -->
+    <Grid x:Name="ClosingOverlay" Grid.RowSpan="2" Visibility="Collapsed" Background="{ThemeResource SmokeFillColorDefaultBrush}">
+      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Padding="32" MinWidth="240"
+                  Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" CornerRadius="8"
+                  BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="1">
+        <ProgressRing IsActive="True" />
+        <TextBlock x:Name="ClosingText" Text="正在停止所有資料庫…" HorizontalAlignment="Center" />
+      </StackPanel>
+    </Grid>
+  </Grid>
 </Window>

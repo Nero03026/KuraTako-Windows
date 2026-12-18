@@ -12,4 +12,25 @@
 - 從 macOS 版移植核心模型：引擎中繼資料、語意化版本、實例與偏好設定、遠端 manifest（JSON 格式與 macOS 版相容）
 - `%LOCALAPPDATA%\KuraTako` 資料目錄結構，manifest 版本識別碼依 Windows 路徑規則驗證（防止路徑穿越與保留裝置名稱）
 - `SafeFormat`：設定檔、連線網址與 PowerShell 指令的跳脫處理
-- WinUI 3 主視窗骨架（引擎列表、Mica 背景）與 GitHub Actions Windows CI
+- GitHub Actions Windows CI（測試與 x64、ARM64 建置）
+- 引擎驅動：七種引擎的 Windows 設定檔產生（一律綁定 `127.0.0.1`）、資料目錄初始化、啟動與優雅關閉（MySQL 具名事件／`mysqladmin`、`pg_ctl`、內建 RESP 與 MongoDB OP_MSG 用戶端）；MySQL、MariaDB、PostgreSQL、MongoDB、Redis、Memcached 已以實際執行檔驗證；MongoDB 單節點 Replica Set 等到成為 PRIMARY 才視為就緒
+- 行程管理：Port 衝突偵測（顯示佔用的程式）、啟動健康檢查、日誌擷取（逐行辨識 UTF-8 與系統字碼頁，避免中文錯誤訊息變亂碼）與輪替、App 重開後接管仍在執行的資料庫
+- 執行檔來源：掃描 Scoop（使用者與全域安裝，`current` 解析為實際版本目錄）與自訂資料夾；版本中心列出各引擎的 Scoop 安裝指令
+- 介面：實例列表、實例詳細頁（連線資訊、測試連線、開啟 CLI、即時日誌）、新增實例對話框、版本中心、設定頁；結束 App 時先停止所有資料庫
+- MongoDB 的 `mongosh` 會在 Scoop 與 `PATH` 中尋找；找不到時實例頁面顯示安裝方式
+- 初始化或啟動失敗時顯示真正的錯誤行（例如 PostgreSQL 的 `FATAL:` 與 `HINT:`）
+- 開發用環境變數 `KURATAKO_HOME`（隔離資料目錄）與 `crash.log`
+- App 圖示：視窗標題列、工作列與 `KuraTako.exe` 本身都使用 KuraTako 圖示
+- 在 App 內安裝 Scoop 與資料庫：啟動時若尚未安裝 Scoop 會詢問是否安裝（可在設定頁關閉）；版本中心可一鍵安裝 Scoop 與各引擎版本，顯示即時進度、可取消，失敗時自動展開安裝過程；需要的 bucket 與 Git 會自動補上，全程不需要系統管理員權限
+- MongoDB 實例找不到 `mongosh` 時，可直接在實例頁面以 Scoop 安裝
+- 歡迎頁依目前狀態引導下一步（安裝 Scoop → 安裝資料庫 → 建立實例）
+- 自訂標題列，與 Mica 背景融為一體
+
+### 修正
+- `dotnet publish` 的輸出缺少 `KuraTako.pri` 與編譯後的 XAML，發佈版一啟動就崩潰（改為啟用 `EnableMsixTooling`，App 仍是免封裝）
+- 開啟設定頁或實例頁時，控制項初始化觸發的事件不再寫入設定或重新掃描
+- 介面：連線網址與 CLI 指令改為自動換行，Port 與使用者不再被截斷；狀態標籤改用深色文字（原本白字在綠底上對比不足）；關閉的提示列不再留下雙倍間距；新增實例表單與按鈕右緣對齊；中文說明文字改在句讀處換行
+- 左側窗格收合時，底部的「全部啟動／全部停止」改為直排的圖示按鈕，不再把說明文字擠成直排或截斷按鈕；收合時實例圖示加上執行狀態點
+- 連線網址與 CLI 指令在窗格展開、收合或視窗縮放後會重新換行（原本沿用舊的寬度而被截斷）
+- 圖示按鈕（重新啟動、更多動作、複製、開啟資料夾、移除）與旁邊的文字按鈕、輸入框等高，同一列不再高低不齊
+- 以輔助工具（螢幕閱讀器、UI 自動化）讀取日誌分頁時 App 卡死的問題：日誌行改為各自獨立的物件，不再以字串比對
