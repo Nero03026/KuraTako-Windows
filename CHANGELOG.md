@@ -26,6 +26,11 @@
 - 歡迎頁依目前狀態引導下一步（安裝 Scoop → 安裝資料庫 → 建立實例）
 - 自訂標題列，與 Mica 背景融為一體
 - Windows 安裝程式（Inno Setup）：x64 與 ARM64 各一個，不需要系統管理員權限，安裝到 `%LOCALAPPDATA%\Programs\KuraTako`；精靈為繁體中文並跟隨系統深淺色。升級時會自動關閉執行中的 KuraTako（依設定停止資料庫）；解除安裝時若 App 仍在執行，會先請使用者結束，資料目錄一律保留。CI 會建置並上傳兩個安裝程式
+- 屬性測試（Property-Based Testing）：將歷史修復與隱含不變量轉換為 26 組自動縮減屬性測試（涵蓋路徑安全、設定檔與 PowerShell 跳脫、BSON／OP_MSG 與 RESP 模糊測試、UTF-8／ANSI 串流分塊、錯誤摘要與 UI／安裝程式靜態不變量）
+
+### 變更
+- 核心效能最佳化：`ScoopCli.SummarizeFailure` 改為逆向 Span 掃描（10k 行快約 570 倍）、`ProcessRunner.SummarizeErrorOutput` 改以 SIMD 終止字元掃描、`RespClient` 消除 `O(N²)` 掃描並改單遍編碼、`InstanceProcessManager` 改以核心事件等待行程結束與批次刷寫日誌並最佳化 `ReadTail`、`PortScanner.NextAvailablePort` 改為單次快照系統 TCP 監聽表、`BinaryScanner` 改用 `Utf8JsonReader` 串流解析 `manifest.json` 並並行掃描自訂資料夾、`PathSafety`／`SemanticVersion`／`SafeFormat` 消除多餘配置
+- 介面與程式碼精簡：集中共用 XAML 樣式與介面建構輔助函式、清除未使用程式碼並將 50 個細碎檔案整併為 30 個高內聚領域檔案；以批次集合更新（`BatchObservableCollection`）與背景快取 Scoop 安裝狀態，消除版本中心與啟動時的重複重繪與 UI 執行緒磁碟掃描
 
 ### 修正
 - `dotnet publish` 的輸出缺少 `KuraTako.pri` 與編譯後的 XAML，發佈版一啟動就崩潰（改為啟用 `EnableMsixTooling`，App 仍是免封裝）
@@ -34,4 +39,6 @@
 - 左側窗格收合時，底部的「全部啟動／全部停止」改為直排的圖示按鈕，不再把說明文字擠成直排或截斷按鈕；收合時實例圖示加上執行狀態點
 - 連線網址與 CLI 指令在窗格展開、收合或視窗縮放後會重新換行（原本沿用舊的寬度而被截斷）
 - 圖示按鈕（重新啟動、更多動作、複製、開啟資料夾、移除）與旁邊的文字按鈕、輸入框等高，同一列不再高低不齊
-- 以輔助工具（螢幕閱讀器、UI 自動化）讀取日誌分頁時 App 卡死的問題：日誌行改為各自獨立的物件，不再以字串比對
+- 以輔助工具（螢幕閱讀器、UI 自動化）讀取日誌分頁時 App 卡死的問題：日誌行改為各自獨立的物件，不再以字串比對；版本中心的 Scoop 安裝日誌一併改為 `LogLine` 物件，並修正實例日誌關鍵字篩選清單未隨上限移除舊行的問題
+- 協定與資料安全邊界：修正 BSON 解析整數溢位、巢狀越界讀取、日期超出範圍、字串缺少 NUL 結尾與無上限遞迴堆疊溢位，以及 OP_MSG 檔頭長度校驗；修正 RESP Bulk 字串長度溢位與結尾 CRLF 檢查
+- 行程與檔案安全邊界：修正 `StartAsync` 取消時洩漏子行程與併發啟動競態、修正 `InstanceRepository.LoadInstances` 因非標準 GUID 資料夾別名重複載入實例、修正 `AnsiText.Strip` 依 ECMA-48 處理非英文字母終止碼、修正 `ScoopCli.SummarizeFailure` 受 PowerShell CLIXML 干擾、修正 MySQL／MariaDB 設定檔路徑雙引號跳脫與 Unicode 換行／控制字元過濾、修正 `BinaryScanner.ScanAsync` 路徑未正規化導致重複項目

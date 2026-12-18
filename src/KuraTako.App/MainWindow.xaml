@@ -1,17 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Window
-    x:Class="KuraTako.App.MainWindow"
+<Window x:Class="KuraTako.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="KuraTako">
-
   <Grid>
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Content extends into the title bar so the Mica backdrop runs edge to edge; this is the drag area. -->
     <Grid x:Name="AppTitleBar" Height="32">
       <StackPanel Orientation="Horizontal" Spacing="10" Margin="16,0,0,0" VerticalAlignment="Center">
         <Image Source="ms-appx:///Assets/AppIconSmall.png" Width="16" Height="16" />
@@ -19,23 +16,12 @@
       </StackPanel>
     </Grid>
 
-    <NavigationView
-        x:Name="Nav"
-        Grid.Row="1"
-        IsTitleBarAutoPaddingEnabled="False"
-        PaneDisplayMode="Left"
-        OpenPaneLength="280"
-        IsBackButtonVisible="Collapsed"
-        IsSettingsVisible="True"
-        PaneTitle="資料庫實例"
-        SelectionChanged="OnSelectionChanged"
-        ItemInvoked="OnItemInvoked">
-
+    <NavigationView x:Name="Nav" Grid.Row="1" IsTitleBarAutoPaddingEnabled="False" PaneDisplayMode="Left" OpenPaneLength="280"
+        IsBackButtonVisible="Collapsed" IsSettingsVisible="True" PaneTitle="資料庫實例"
+        SelectionChanged="OnSelectionChanged" ItemInvoked="OnItemInvoked">
       <NavigationView.PaneFooter>
-        <!-- MainWindow.UpdatePaneFooter switches this to stacked icon-only buttons when the pane is collapsed. -->
         <StackPanel x:Name="PaneFooterPanel" Margin="12,4,12,8" Spacing="6">
-          <TextBlock x:Name="RunningSummary" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7"
-                     TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+          <TextBlock x:Name="RunningSummary" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
           <StackPanel x:Name="BulkButtons" Orientation="Horizontal" Spacing="6">
             <Button x:Name="StartAllButton" Click="OnStartAll" ToolTipService.ToolTip="啟動全部" AutomationProperties.Name="全部啟動">
               <StackPanel Orientation="Horizontal" Spacing="6">
@@ -55,14 +41,10 @@
 
       <NavigationView.FooterMenuItems>
         <NavigationViewItem x:Name="NewInstanceItem" Content="新增實例" SelectsOnInvoked="False">
-          <NavigationViewItem.Icon>
-            <FontIcon Glyph="&#xE710;" />
-          </NavigationViewItem.Icon>
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
         <NavigationViewItem x:Name="VersionCenterItem" Content="版本中心">
-          <NavigationViewItem.Icon>
-            <FontIcon Glyph="&#xE7B8;" />
-          </NavigationViewItem.Icon>
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE7B8;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
       </NavigationView.FooterMenuItems>
 
@@ -72,12 +54,10 @@
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <InfoBar x:Name="Banner" Margin="24,12,24,0" IsOpen="False" />
-        <ContentControl x:Name="ContentHost" Grid.Row="1"
-                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <ContentControl x:Name="ContentHost" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
       </Grid>
     </NavigationView>
 
-    <!-- Shown while quitting waits for databases to stop or a Scoop install to wind down. -->
     <Grid x:Name="ClosingOverlay" Grid.RowSpan="2" Visibility="Collapsed" Background="{ThemeResource SmokeFillColorDefaultBrush}">
       <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Padding="32" MinWidth="240"
                   Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" CornerRadius="8"

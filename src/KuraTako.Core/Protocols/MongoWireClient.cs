@@ -1,170 +1,148 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
 namespace KuraTako.Core.Protocols;
 
-/// <summary>
-/// Ordered BSON document. Supported values: string, int, long, double, bool, null, nested
-/// <see cref="BsonDocument"/> and arrays (<see cref="IReadOnlyList{T}"/> of object?). Reading also yields
-/// byte[] for binary / ObjectId / Decimal128, <see cref="DateTimeOffset"/> for dates and ulong for timestamps.
-/// </summary>
 public sealed class BsonDocument : List<KeyValuePair<string, object?>>
 {
     public void Add(string key, object? value) => Add(new KeyValuePair<string, object?>(key, value));
-
     public object? this[string key] => this.FirstOrDefault(kv => kv.Key == key).Value;
-
-    public bool ContainsKey(string key) => this.Any(kv => kv.Key == key);
 }
 
 public static class Bson
 {
+    private const int MaxDepth = 64;
+
     public static byte[] Serialize(BsonDocument document)
     {
-        using var ms = new MemoryStream();
-        WriteDocument(ms, document.Select(kv => (kv.Key, kv.Value)));
-        return ms.ToArray();
+        var w = new BufferWriter();
+        try { WriteDocument(ref w, document, 0); return w.ToArray(); }
+        finally { w.Dispose(); }
     }
 
     public static BsonDocument Deserialize(ReadOnlySpan<byte> data)
     {
         var offset = 0;
-        var doc = ReadDocument(data, ref offset, asArray: false) as BsonDocument;
-        return doc!;
+        return (BsonDocument)ReadDocument(data, ref offset, false, 0);
     }
 
-    private static void WriteDocument(MemoryStream ms, IEnumerable<(string Key, object? Value)> elements)
+    private static void WriteDocument(ref BufferWriter w, BsonDocument doc, int depth)
     {
-        var start = ms.Position;
-        Span<byte> int32 = stackalloc byte[4];
-        ms.Write(int32); // length placeholder
-        foreach (var (key, value) in elements) WriteElement(ms, key, value);
-        ms.WriteByte(0);
-        var end = ms.Position;
-        BinaryPrimitives.WriteInt32LittleEndian(int32, checked((int)(end - start)));
-        ms.Position = start;
-        ms.Write(int32);
-        ms.Position = end;
+        if (depth > MaxDepth) throw new FormatException("BSON 巢狀層級過深。");
+        var start = w.Reserve(4);
+        foreach (var (key, value) in doc) WriteElement(ref w, key, value, depth);
+        w.WriteByte(0);
+        w.PatchInt32(start, w.Position - start);
     }
 
-    private static void WriteElement(MemoryStream ms, string key, object? value)
+    private static void WriteArray(ref BufferWriter w, IEnumerable<object?> list, int depth)
+    {
+        if (depth > MaxDepth) throw new FormatException("BSON 巢狀層級過深。");
+        var start = w.Reserve(4);
+        var idx = 0;
+        foreach (var item in list) WriteElement(ref w, (idx++).ToString(CultureInfo.InvariantCulture), item, depth);
+        w.WriteByte(0);
+        w.PatchInt32(start, w.Position - start);
+    }
+
+    private static void WriteElement(ref BufferWriter w, string key, object? value, int depth)
     {
         if (key.Contains('\0')) throw new ArgumentException("BSON key cannot contain NUL.", nameof(key));
-        Span<byte> buf = stackalloc byte[8];
         switch (value)
         {
-            case null:
-                ms.WriteByte(0x0A); WriteCString(ms, key);
-                break;
+            case null: w.WriteByte(0x0A); w.WriteCString(key); break;
             case string s:
-                ms.WriteByte(0x02); WriteCString(ms, key);
-                var bytes = Encoding.UTF8.GetBytes(s);
-                BinaryPrimitives.WriteInt32LittleEndian(buf, bytes.Length + 1);
-                ms.Write(buf[..4]); ms.Write(bytes); ms.WriteByte(0);
+                w.WriteByte(0x02); w.WriteCString(key);
+                var len = Encoding.UTF8.GetByteCount(s);
+                w.WriteInt32(len + 1); w.WriteUtf8(s, len); w.WriteByte(0);
                 break;
-            case bool b:
-                ms.WriteByte(0x08); WriteCString(ms, key); ms.WriteByte(b ? (byte)1 : (byte)0);
-                break;
-            case int i:
-                ms.WriteByte(0x10); WriteCString(ms, key);
-                BinaryPrimitives.WriteInt32LittleEndian(buf, i); ms.Write(buf[..4]);
-                break;
-            case long l:
-                ms.WriteByte(0x12); WriteCString(ms, key);
-                BinaryPrimitives.WriteInt64LittleEndian(buf, l); ms.Write(buf);
-                break;
-            case double d:
-                ms.WriteByte(0x01); WriteCString(ms, key);
-                BinaryPrimitives.WriteDoubleLittleEndian(buf, d); ms.Write(buf);
-                break;
-            case BsonDocument doc:
-                ms.WriteByte(0x03); WriteCString(ms, key);
-                WriteDocument(ms, doc.Select(kv => (kv.Key, kv.Value)));
-                break;
-            case IEnumerable<object?> list:
-                ms.WriteByte(0x04); WriteCString(ms, key);
-                WriteDocument(ms, list.Select((v, idx) => (idx.ToString(System.Globalization.CultureInfo.InvariantCulture), v)));
-                break;
-            default:
-                throw new NotSupportedException($"不支援的 BSON 值型別：{value.GetType().Name}");
+            case bool b: w.WriteByte(0x08); w.WriteCString(key); w.WriteByte(b ? (byte)1 : (byte)0); break;
+            case int i: w.WriteByte(0x10); w.WriteCString(key); w.WriteInt32(i); break;
+            case long l: w.WriteByte(0x12); w.WriteCString(key); w.WriteInt64(l); break;
+            case double d: w.WriteByte(0x01); w.WriteCString(key); w.WriteDouble(d); break;
+            case BsonDocument doc: w.WriteByte(0x03); w.WriteCString(key); WriteDocument(ref w, doc, depth + 1); break;
+            case IEnumerable<object?> list: w.WriteByte(0x04); w.WriteCString(key); WriteArray(ref w, list, depth + 1); break;
+            default: throw new NotSupportedException($"不支援的 BSON 值型別：{value.GetType().Name}");
         }
     }
 
-    private static void WriteCString(MemoryStream ms, string value)
+    private static object ReadDocument(ReadOnlySpan<byte> data, ref int offset, bool asArray, int depth)
     {
-        ms.Write(Encoding.UTF8.GetBytes(value));
-        ms.WriteByte(0);
-    }
-
-    private static object ReadDocument(ReadOnlySpan<byte> data, ref int offset, bool asArray)
-    {
+        if (depth > MaxDepth) throw new FormatException("BSON 巢狀層級過深。");
+        var start = offset;
         var length = ReadInt32(data, ref offset);
-        var end = offset - 4 + length;
-        if (length < 5 || end > data.Length) throw new FormatException("BSON 文件長度無效。");
-        var doc = new BsonDocument();
-        var list = new List<object?>();
+        var endLong = (long)start + length;
+        if (length < 5 || endLong > data.Length) throw new FormatException("BSON 文件長度無效。");
+        var end = (int)endLong;
+        var body = data[..end];
+        List<object?>? list = asArray ? [] : null;
+        BsonDocument? doc = asArray ? null : [];
+
         while (offset < end - 1)
         {
-            var type = data[offset++];
-            var key = ReadCString(data, ref offset);
-            var value = ReadValue(data, ref offset, type);
-            if (asArray) list.Add(value); else doc.Add(key, value);
+            var type = body[offset++];
+            var key = ReadCString(body, ref offset);
+            var val = ReadValue(body, ref offset, type, depth);
+            if (asArray) list!.Add(val); else doc!.Add(key, val);
         }
-        if (data[offset] != 0) throw new FormatException("BSON 文件結尾無效。");
+        if (offset != end - 1 || body[offset] != 0) throw new FormatException("BSON 文件結尾無效。");
         offset = end;
-        return asArray ? list : doc;
+        return asArray ? list! : doc!;
     }
 
-    private static object? ReadValue(ReadOnlySpan<byte> data, ref int offset, byte type)
+    private static object? ReadValue(ReadOnlySpan<byte> data, ref int offset, byte type, int depth) => type switch
     {
-        switch (type)
-        {
-            case 0x01: { var v = BinaryPrimitives.ReadDoubleLittleEndian(Slice(data, offset, 8)); offset += 8; return v; }
-            case 0x02:
-            {
-                var len = ReadInt32(data, ref offset);
-                if (len < 1) throw new FormatException("BSON 字串長度無效。");
-                var s = Encoding.UTF8.GetString(Slice(data, offset, len - 1));
-                offset += len;
-                return s;
-            }
-            case 0x03: return ReadDocument(data, ref offset, asArray: false);
-            case 0x04: return ReadDocument(data, ref offset, asArray: true);
-            case 0x05:
-            {
-                var len = ReadInt32(data, ref offset);
-                var bytes = Slice(data, offset + 1, len).ToArray();
-                offset += 1 + len;
-                return bytes;
-            }
-            case 0x07: { var v = Slice(data, offset, 12).ToArray(); offset += 12; return v; }
-            case 0x08: return Slice(data, offset++, 1)[0] != 0;
-            case 0x09:
-            {
-                var ms = BinaryPrimitives.ReadInt64LittleEndian(Slice(data, offset, 8));
-                offset += 8;
-                return DateTimeOffset.FromUnixTimeMilliseconds(ms);
-            }
-            case 0x0A or 0x7F or 0xFF: return null;
-            case 0x10: return ReadInt32(data, ref offset);
-            case 0x11: { var v = BinaryPrimitives.ReadUInt64LittleEndian(Slice(data, offset, 8)); offset += 8; return v; }
-            case 0x12: { var v = BinaryPrimitives.ReadInt64LittleEndian(Slice(data, offset, 8)); offset += 8; return v; }
-            case 0x13: { var v = Slice(data, offset, 16).ToArray(); offset += 16; return v; }
-            default: throw new FormatException($"不支援的 BSON 型別 0x{type:X2}。");
-        }
+        0x01 => BinaryPrimitives.ReadDoubleLittleEndian(Take(data, ref offset, 8)),
+        0x02 => ReadBsonString(data, ref offset),
+        0x03 => ReadDocument(data, ref offset, false, depth + 1),
+        0x04 => ReadDocument(data, ref offset, true, depth + 1),
+        0x05 => ReadBinary(data, ref offset),
+        0x07 => Take(data, ref offset, 12).ToArray(),
+        0x08 => Take(data, ref offset, 1)[0] != 0,
+        0x09 => ReadDate(data, ref offset),
+        0x0A or 0x7F or 0xFF => null,
+        0x10 => ReadInt32(data, ref offset),
+        0x11 => BinaryPrimitives.ReadUInt64LittleEndian(Take(data, ref offset, 8)),
+        0x12 => BinaryPrimitives.ReadInt64LittleEndian(Take(data, ref offset, 8)),
+        0x13 => Take(data, ref offset, 16).ToArray(),
+        _ => throw new FormatException($"不支援的 BSON 型別 0x{type:X2}。"),
+    };
+
+    private static string ReadBsonString(ReadOnlySpan<byte> data, ref int offset)
+    {
+        var len = ReadInt32(data, ref offset);
+        if (len < 1) throw new FormatException("BSON 字串長度無效。");
+        var raw = Take(data, ref offset, len);
+        if (raw[^1] != 0) throw new FormatException("BSON 字串缺少 NUL 結尾。");
+        return Encoding.UTF8.GetString(raw[..^1]);
     }
 
-    private static int ReadInt32(ReadOnlySpan<byte> data, ref int offset)
+    private static byte[] ReadBinary(ReadOnlySpan<byte> data, ref int offset)
     {
-        var v = BinaryPrimitives.ReadInt32LittleEndian(Slice(data, offset, 4));
-        offset += 4;
-        return v;
+        var len = ReadInt32(data, ref offset);
+        if (len < 0) throw new FormatException("BSON 二進位長度無效。");
+        _ = Take(data, ref offset, 1);
+        return Take(data, ref offset, len).ToArray();
     }
+
+    private static DateTimeOffset ReadDate(ReadOnlySpan<byte> data, ref int offset)
+    {
+        var ms = BinaryPrimitives.ReadInt64LittleEndian(Take(data, ref offset, 8));
+        return ms is >= -62135596800000L and <= 253402300799999L
+            ? DateTimeOffset.FromUnixTimeMilliseconds(ms)
+            : throw new FormatException("BSON 日期超出範圍。");
+    }
+
+    private static int ReadInt32(ReadOnlySpan<byte> data, ref int offset) =>
+        BinaryPrimitives.ReadInt32LittleEndian(Take(data, ref offset, 4));
 
     private static string ReadCString(ReadOnlySpan<byte> data, ref int offset)
     {
+        if ((uint)offset >= (uint)data.Length) throw new FormatException("BSON 鍵名被截斷。");
         var nul = data[offset..].IndexOf((byte)0);
         if (nul < 0) throw new FormatException("BSON 鍵名未結束。");
         var s = Encoding.UTF8.GetString(data.Slice(offset, nul));
@@ -172,17 +150,42 @@ public static class Bson
         return s;
     }
 
-    private static ReadOnlySpan<byte> Slice(ReadOnlySpan<byte> data, int offset, int length)
+    private static ReadOnlySpan<byte> Take(ReadOnlySpan<byte> data, ref int offset, int length)
     {
-        if (offset < 0 || length < 0 || offset + length > data.Length) throw new FormatException("BSON 資料被截斷。");
-        return data.Slice(offset, length);
+        if (offset < 0 || length < 0 || (long)offset + length > data.Length) throw new FormatException("BSON 資料被截斷。");
+        var slice = data.Slice(offset, length);
+        offset += length;
+        return slice;
+    }
+
+    private ref struct BufferWriter
+    {
+        private byte[] _buf;
+        public int Position { get; private set; }
+        public BufferWriter() => _buf = ArrayPool<byte>.Shared.Rent(256);
+
+        private void Ensure(int extra)
+        {
+            if (Position + extra <= _buf.Length) return;
+            var next = ArrayPool<byte>.Shared.Rent(Math.Max(_buf.Length * 2, Position + extra));
+            _buf.AsSpan(0, Position).CopyTo(next);
+            ArrayPool<byte>.Shared.Return(_buf);
+            _buf = next;
+        }
+
+        public int Reserve(int count) { Ensure(count); var p = Position; Position += count; return p; }
+        public void WriteByte(byte b) { Ensure(1); _buf[Position++] = b; }
+        public void WriteInt32(int v) { Ensure(4); BinaryPrimitives.WriteInt32LittleEndian(_buf.AsSpan(Position), v); Position += 4; }
+        public void PatchInt32(int off, int v) => BinaryPrimitives.WriteInt32LittleEndian(_buf.AsSpan(off), v);
+        public void WriteInt64(long v) { Ensure(8); BinaryPrimitives.WriteInt64LittleEndian(_buf.AsSpan(Position), v); Position += 8; }
+        public void WriteDouble(double v) { Ensure(8); BinaryPrimitives.WriteDoubleLittleEndian(_buf.AsSpan(Position), v); Position += 8; }
+        public void WriteUtf8(string s, int len) { Ensure(len); Encoding.UTF8.GetBytes(s.AsSpan(), _buf.AsSpan(Position, len)); Position += len; }
+        public void WriteCString(string s) { var n = Encoding.UTF8.GetByteCount(s); Ensure(n + 1); Encoding.UTF8.GetBytes(s.AsSpan(), _buf.AsSpan(Position, n)); Position += n; _buf[Position++] = 0; }
+        public byte[] ToArray() => _buf.AsSpan(0, Position).ToArray();
+        public void Dispose() { if (_buf is not null) { ArrayPool<byte>.Shared.Return(_buf); _buf = null!; } }
     }
 }
 
-/// <summary>
-/// Sends single commands to a loopback mongod over OP_MSG (MongoDB 3.6+), so shutdown and replica-set
-/// initiation don't depend on mongosh, which is a separate download on Windows.
-/// </summary>
 public static class MongoWireClient
 {
     private const int OpMsg = 2013;
@@ -191,32 +194,26 @@ public static class MongoWireClient
     public static byte[] EncodeOpMsg(BsonDocument command, int requestId)
     {
         var body = Bson.Serialize(command);
-        var message = new byte[16 + 4 + 1 + body.Length];
-        var span = message.AsSpan();
-        BinaryPrimitives.WriteInt32LittleEndian(span, message.Length);
+        var msg = new byte[21 + body.Length];
+        var span = msg.AsSpan();
+        BinaryPrimitives.WriteInt32LittleEndian(span, msg.Length);
         BinaryPrimitives.WriteInt32LittleEndian(span[4..], requestId);
-        BinaryPrimitives.WriteInt32LittleEndian(span[8..], 0);
         BinaryPrimitives.WriteInt32LittleEndian(span[12..], OpMsg);
-        BinaryPrimitives.WriteUInt32LittleEndian(span[16..], 0); // flagBits
-        span[20] = 0; // section kind 0: body
         body.CopyTo(span[21..]);
-        return message;
+        return msg;
     }
 
-    /// <summary>Parses an OP_MSG reply (header included) into its body document.</summary>
     public static BsonDocument DecodeOpMsg(ReadOnlySpan<byte> message)
     {
-        if (message.Length < 21 || BinaryPrimitives.ReadInt32LittleEndian(message[12..]) != OpMsg)
+        if (message.Length < 21 || BinaryPrimitives.ReadInt32LittleEndian(message) != message.Length ||
+            BinaryPrimitives.ReadInt32LittleEndian(message[12..]) != OpMsg)
             throw new FormatException("不是 OP_MSG 回應。");
         if (message[20] != 0) throw new FormatException("不支援的 OP_MSG 區段類型。");
-        return Bson.Deserialize(message[21..]);
+        var bodyEnd = (BinaryPrimitives.ReadUInt32LittleEndian(message[16..]) & 1) != 0 ? message.Length - 4 : message.Length;
+        if (bodyEnd < 26) throw new FormatException("OP_MSG 訊息長度無效。");
+        return Bson.Deserialize(message[21..bodyEnd]);
     }
 
-    /// <summary>
-    /// Runs <paramref name="command"/> (which must include <c>$db</c>) against 127.0.0.1:<paramref name="port"/>.
-    /// Returns null if the server closed the connection without replying, as a successful shutdown does.
-    /// </summary>
-    /// <exception cref="SocketException">Nothing is listening on the port.</exception>
     public static async Task<BsonDocument?> RunCommandAsync(int port, BsonDocument command,
         TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
@@ -233,15 +230,11 @@ public static class MongoWireClient
             if (!await ReadExactAsync(stream, header, cts.Token).ConfigureAwait(false)) return null;
             var length = BinaryPrimitives.ReadInt32LittleEndian(header);
             if (length is < 21 or > MaxReplyBytes) throw new FormatException("MongoDB 回應長度無效。");
-            var message = new byte[length];
-            header.CopyTo(message, 0);
-            if (!await ReadExactAsync(stream, message.AsMemory(4), cts.Token).ConfigureAwait(false)) return null;
-            return DecodeOpMsg(message);
+            var msg = new byte[length];
+            header.CopyTo(msg, 0);
+            return await ReadExactAsync(stream, msg.AsMemory(4), cts.Token).ConfigureAwait(false) ? DecodeOpMsg(msg) : null;
         }
-        catch (IOException)
-        {
-            return null;
-        }
+        catch (IOException) { return null; }
     }
 
     public static bool IsOk(BsonDocument? reply) => reply?["ok"] switch
@@ -255,8 +248,7 @@ public static class MongoWireClient
 
     private static async Task<bool> ReadExactAsync(NetworkStream stream, Memory<byte> buffer, CancellationToken ct)
     {
-        var read = 0;
-        while (read < buffer.Length)
+        for (var read = 0; read < buffer.Length;)
         {
             var n = await stream.ReadAsync(buffer[read..], ct).ConfigureAwait(false);
             if (n == 0) return false;

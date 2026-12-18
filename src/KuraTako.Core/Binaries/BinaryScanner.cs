@@ -7,127 +7,143 @@ using KuraTako.Core.Storage;
 
 namespace KuraTako.Core.Binaries;
 
-/// <summary>
-/// Finds database servers on this machine: managed downloads under <c>bin\&lt;engine&gt;\&lt;version&gt;</c>,
-/// Scoop apps (<c>apps\&lt;app&gt;\current</c>) and folders the user added. Safe to call concurrently.
-/// </summary>
+public sealed record ScoopPackage(DatabaseEngineType Engine, string Name, string Bucket, string Label, string Subtitle, bool Recommended = false)
+{
+    public string DisplayName => Label == Name ? Name : $"{Engine.DisplayName()} {Label}";
+    public string InstallCommand => Bucket == "main" ? $"scoop install {Name}" : $"scoop bucket add {Bucket}; scoop install {Bucket}/{Name}";
+}
+
+public static class ScoopCatalog
+{
+    public const string InstallScoopCommand = "Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser; Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression";
+
+    public static IReadOnlyList<ScoopPackage> All { get; } =
+    [
+        new(DatabaseEngineType.MySql, "mysql-lts", "main", "LTS", "官方長期支援版本", Recommended: true),
+        new(DatabaseEngineType.MySql, "mysql", "main", "最新創新版", "官方 Innovation 主線版本"),
+        new(DatabaseEngineType.MySql, "mysql57", "versions", "5.7", "相容舊專案的 5.7 系列（已停止維護）"),
+        new(DatabaseEngineType.MariaDb, "mariadb", "main", "最新穩定版", "官方最新穩定版本", Recommended: true),
+        new(DatabaseEngineType.PostgreSql, "postgresql", "main", "最新版", "官方最新主要版本", Recommended: true),
+        new(DatabaseEngineType.PostgreSql, "postgresql17", "versions", "17", "PostgreSQL 17 系列"),
+        new(DatabaseEngineType.PostgreSql, "postgresql16", "versions", "16", "PostgreSQL 16 系列"),
+        new(DatabaseEngineType.PostgreSql, "postgresql15", "versions", "15", "PostgreSQL 15 系列"),
+        new(DatabaseEngineType.MongoDb, "mongodb", "main", "最新穩定版", "官方 Community Server", Recommended: true),
+        new(DatabaseEngineType.MongoDb, "mongosh", "extras", "mongosh", "MongoDB 命令列工具，供「開啟 CLI」使用"),
+        new(DatabaseEngineType.Redis, "redis", "main", "最新版", "redis-windows 社群編譯的原生 Windows 版本", Recommended: true),
+        new(DatabaseEngineType.Memcached, "memcached", "main", "1.6.x", "社群編譯的原生 Windows 版本", Recommended: true),
+    ];
+
+    public static IEnumerable<ScoopPackage> For(DatabaseEngineType engine) => All.Where(p => p.Engine == engine);
+}
+
+public static class StandaloneClients
+{
+    private static readonly Dictionary<DatabaseEngineType, (string ScoopApp, string Executable)> Clients = new()
+    {
+        [DatabaseEngineType.MongoDb] = ("mongosh", "mongosh.exe"),
+    };
+
+    public static string? Find(DatabaseEngineType engine, IEnumerable<string>? scoopRoots = null, string? pathVariable = null)
+    {
+        if (!Clients.TryGetValue(engine, out var c)) return null;
+        var fromScoop = (scoopRoots ?? BinaryScanner.DefaultScoopRoots()).Select(r => Path.Combine(r, "apps", c.ScoopApp, "current", "bin", c.Executable));
+        var fromPath = (pathVariable ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(d => d.Trim('"')).Where(Path.IsPathFullyQualified).Select(d => Path.Combine(d, c.Executable));
+        return fromScoop.Concat(fromPath).FirstOrDefault(File.Exists);
+    }
+}
+
 public sealed partial class BinaryScanner(StoragePaths paths)
 {
     private readonly ConcurrentDictionary<(string Path, DateTime Modified, long Size), string> _versionCache = new();
+    private readonly ConcurrentDictionary<(string Path, DateTime Modified, long Size), string?> _manifestCache = new();
+    private readonly ConcurrentDictionary<string, (DateTime AppsModified, List<InstalledBinary> Binaries)> _scoopCache = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Scoop roots to scan: <c>%SCOOP%</c> (default <c>%USERPROFILE%\scoop</c>) and the global
-    /// <c>%SCOOP_GLOBAL%</c> (default <c>%ProgramData%\scoop</c>). Only existing directories are returned.
-    /// </summary>
     public static IReadOnlyList<string> DefaultScoopRoots()
     {
-        static string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : null;
-        var candidates = new[]
-        {
-            ScoopCli.UserRoot(),
-            Env("SCOOP_GLOBAL") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop"),
-        };
-        return candidates.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var global = Environment.GetEnvironmentVariable("SCOOP_GLOBAL") is { Length: > 0 } g
+            ? g : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop");
+        return new[] { ScoopCli.UserRoot(), global }.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    public async Task<List<InstalledBinary>> ScanAsync(IReadOnlyList<string> scoopRoots, IReadOnlyList<string> customDirectories,
-        CancellationToken cancellationToken = default)
+    public async Task<List<InstalledBinary>> ScanAsync(IReadOnlyList<string> scoopRoots, IReadOnlyList<string> customDirectories, CancellationToken ct = default)
     {
-        var results = new List<InstalledBinary>();
-        results.AddRange(ScanManaged());
-        foreach (var root in scoopRoots) results.AddRange(ScanScoop(root));
-        foreach (var dir in customDirectories)
-            results.AddRange(await DetectAsync(dir, cancellationToken).ConfigureAwait(false));
+        List<InstalledBinary> results = [.. ScanManaged()];
+        foreach (var root in scoopRoots) results.AddRange(ScanScoopCached(root));
+        if (customDirectories.Count > 0)
+            foreach (var batch in await Task.WhenAll(customDirectories.Select(d => DetectAsync(d, ct))).ConfigureAwait(false))
+                results.AddRange(batch);
 
         return results
-            .DistinctBy(b => (b.Engine, b.ServerBinaryPath.ToUpperInvariant()))
-            .OrderBy(b => b.Engine)
-            .ThenByDescending(b => b.SemanticVersion)
-            .ThenBy(b => b.Source)
-            .ToList();
+            .DistinctBy(b => (b.Engine, NormalizeKey(b.ServerBinaryPath)))
+            .OrderBy(b => b.Engine).ThenByDescending(b => b.SemanticVersion).ThenBy(b => b.Source).ToList();
     }
 
     public IEnumerable<InstalledBinary> ScanManaged()
     {
+        if (!Directory.Exists(paths.BinDirectory)) yield break;
         foreach (var engine in Enum.GetValues<DatabaseEngineType>())
         {
-            var engineDir = Path.Combine(paths.BinDirectory, engine.Metadata().Id);
-            if (!Directory.Exists(engineDir)) continue;
-            foreach (var versionDir in SafeEnumerateDirectories(engineDir))
-            {
-                if (Inspect(engine, versionDir, BinarySource.ManagedDownload, Path.GetFileName(versionDir)) is { } binary)
-                    yield return binary;
-            }
+            var dir = Path.Combine(paths.BinDirectory, engine.Metadata().Id);
+            if (!Directory.Exists(dir)) continue;
+            foreach (var v in SafeDirs(dir))
+                if (Inspect(engine, v, BinarySource.ManagedDownload, Path.GetFileName(v)) is { } b) yield return b;
         }
     }
 
-    /// <summary>
-    /// Scoop apps under <paramref name="scoopRoot"/>. The <c>current</c> junction is resolved to the versioned
-    /// directory and that path is what instances store: a later <c>scoop update</c> must not silently move an
-    /// existing data directory to a new major version (PostgreSQL and MySQL data files are not compatible across them).
-    /// </summary>
     public IEnumerable<InstalledBinary> ScanScoop(string scoopRoot)
     {
         var apps = Path.Combine(scoopRoot, "apps");
         if (!Directory.Exists(apps)) yield break;
-        foreach (var appDir in SafeEnumerateDirectories(apps))
+        foreach (var appDir in SafeDirs(apps))
         {
             var appName = Path.GetFileName(appDir);
             if (DatabaseEngineTypeExtensions.MatchScoopApp(appName) is not { } engine) continue;
             var current = Path.Combine(appDir, "current");
             if (!Directory.Exists(current)) continue;
             var resolved = ResolveLink(current);
-            var version = ReadScoopManifestVersion(resolved) ?? Path.GetFileName(resolved);
-            if (Inspect(engine, resolved, BinarySource.Scoop, version) is { } binary)
-                yield return binary with { PackageName = appName };
+            var version = ReadScoopManifestVersionCached(resolved) ?? Path.GetFileName(resolved);
+            if (Inspect(engine, resolved, BinarySource.Scoop, version) is { } b) yield return b with { PackageName = appName };
         }
     }
 
-    /// <summary>
-    /// Database servers in a folder the user picked: an extracted ZIP root, or its <c>bin</c> folder.
-    /// MySQL and MariaDB both ship <c>mysqld.exe</c>, so ambiguous folders are told apart by <c>--version</c>.
-    /// </summary>
-    public async Task<List<InstalledBinary>> DetectAsync(string directory, CancellationToken cancellationToken = default)
+    private IReadOnlyList<InstalledBinary> ScanScoopCached(string scoopRoot)
     {
-        var results = new List<InstalledBinary>();
+        var apps = Path.Combine(scoopRoot, "apps");
+        if (!Directory.Exists(apps)) return [];
+        var key = NormalizeKey(apps);
+        var mtime = Directory.GetLastWriteTimeUtc(apps);
+        if (_scoopCache.TryGetValue(key, out var cached) && cached.AppsModified == mtime && cached.Binaries.TrueForAll(b => File.Exists(b.ServerBinaryPath)))
+            return cached.Binaries;
+        var list = ScanScoop(scoopRoot).ToList();
+        _scoopCache[key] = (mtime, list);
+        return list;
+    }
+
+    public async Task<List<InstalledBinary>> DetectAsync(string directory, CancellationToken ct = default)
+    {
+        List<InstalledBinary> results = [];
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return results;
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        if (Path.GetFileName(root).Equals("bin", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(root) is { } parent)
-            root = parent;
+        if (Path.GetFileName(root).Equals("bin", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(root) is { } parent) root = parent;
 
         foreach (var engine in Enum.GetValues<DatabaseEngineType>())
         {
             var meta = engine.Metadata();
-            var server = FindExecutable(meta.ServerExecutables, root);
-            if (server is null) continue;
-
-            // Windows Redis ports don't exit after --version (tporadowski) or print nothing to a pipe (redis-cli),
-            // so the Redis family is versioned from the PE version resource without running anything.
-            var output = engine is DatabaseEngineType.Redis or DatabaseEngineType.Valkey
-                ? null
-                : await RunVersionAsync(server, cancellationToken).ConfigureAwait(false);
+            if (FindExecutable(meta.ServerExecutables, root) is not { } server) continue;
+            var output = engine is DatabaseEngineType.Redis or DatabaseEngineType.Valkey ? null : await RunVersionAsync(server, ct).ConfigureAwait(false);
             if (engine is DatabaseEngineType.MySql or DatabaseEngineType.MariaDb)
             {
-                // A usable --version banner decides; without one (timeout, unrunnable), MariaDB-only executable
-                // names or the folder name do. MariaDB folders can also contain a mysqld.exe.
-                var isMariaDb = output is not null && ExtractVersion(output) is not null
+                var isMaria = output is not null && ExtractVersion(output) is not null
                     ? output.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
-                    : FindExecutable([@"bin\mariadbd.exe", @"bin\mariadb.exe"], root) is not null ||
-                      Path.GetFileName(root).Contains("mariadb", StringComparison.OrdinalIgnoreCase);
-                if (isMariaDb != (engine == DatabaseEngineType.MariaDb)) continue;
+                    : FindExecutable([@"bin\mariadbd.exe", @"bin\mariadb.exe"], root) is not null || Path.GetFileName(root).Contains("mariadb", StringComparison.OrdinalIgnoreCase);
+                if (isMaria != (engine == DatabaseEngineType.MariaDb)) continue;
             }
             if (engine == DatabaseEngineType.Redis && FindExecutable(DatabaseEngineType.Valkey.Metadata().ServerExecutables, root) is not null) continue;
 
             var version = (output is null ? null : ExtractVersion(output)) ?? ReadFileVersion(server) ?? FallbackVersion(root);
-            results.Add(new InstalledBinary
-            {
-                Engine = engine,
-                Version = version,
-                Source = BinarySource.Custom,
-                RootDirectory = root,
-                ServerBinaryPath = server,
-                ClientBinaryPath = FindExecutable(meta.ClientExecutables, root),
-            });
+            results.Add(new InstalledBinary { Engine = engine, Version = version, Source = BinarySource.Custom, RootDirectory = root, ServerBinaryPath = server, ClientBinaryPath = FindExecutable(meta.ClientExecutables, root) });
         }
         return results;
     }
@@ -135,74 +151,70 @@ public sealed partial class BinaryScanner(StoragePaths paths)
     private static InstalledBinary? Inspect(DatabaseEngineType engine, string root, BinarySource source, string version)
     {
         var meta = engine.Metadata();
-        var server = FindExecutable(meta.ServerExecutables, root);
-        if (server is null) return null;
-        return new InstalledBinary
-        {
-            Engine = engine,
-            Version = version,
-            Source = source,
-            RootDirectory = root,
-            ServerBinaryPath = server,
-            ClientBinaryPath = FindExecutable(meta.ClientExecutables, root),
-        };
+        return FindExecutable(meta.ServerExecutables, root) is { } server
+            ? new InstalledBinary { Engine = engine, Version = version, Source = source, RootDirectory = root, ServerBinaryPath = server, ClientBinaryPath = FindExecutable(meta.ClientExecutables, root) }
+            : null;
     }
 
-    /// <summary>
-    /// The version in a <c>--version</c> banner, skipping the executable path some servers print first
-    /// (<c>C:\mysql-8.4.3-winx64\bin\mysqld.exe  Ver 8.4.3 for Win64</c>).
-    /// </summary>
     public static string? ExtractVersion(string output)
     {
-        var text = output;
-        var firstLineEnd = text.IndexOfAny(['\r', '\n']);
-        var firstLine = firstLineEnd < 0 ? text : text[..firstLineEnd];
-        var exe = firstLine.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-        if (exe >= 0) text = text[(exe + 4)..];
-        var match = VersionPattern().Match(text);
+        var span = output.AsSpan();
+        var nl = span.IndexOfAny('\r', '\n');
+        var exe = (nl < 0 ? span : span[..nl]).IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        var match = VersionPattern().Match(exe >= 0 ? output[(exe + 4)..] : output);
         return match.Success ? match.Value : null;
     }
 
-    public static string? ReadScoopManifestVersion(string appVersionDirectory)
+    public static string? ReadScoopManifestVersion(string dir)
     {
-        var manifest = Path.Combine(appVersionDirectory, "manifest.json");
-        try
-        {
-            if (!File.Exists(manifest)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
-            return doc.RootElement.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-        }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+        var path = Path.Combine(dir, "manifest.json");
+        try { return File.Exists(path) ? ParseManifestVersion(File.ReadAllBytes(path)) : null; }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
     }
 
-    private async Task<string?> RunVersionAsync(string executable, CancellationToken cancellationToken)
+    private string? ReadScoopManifestVersionCached(string dir)
+    {
+        var path = Path.Combine(dir, "manifest.json");
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) return null;
+            var key = (info.FullName.ToUpperInvariant(), info.LastWriteTimeUtc, info.Length);
+            return _manifestCache.TryGetValue(key, out var v) ? v : (_manifestCache[key] = ParseManifestVersion(File.ReadAllBytes(path)));
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static string? ParseManifestVersion(byte[] utf8)
+    {
+        var span = utf8.Length >= 3 && utf8[0] == 0xEF && utf8[1] == 0xBB && utf8[2] == 0xBF ? utf8.AsSpan(3) : utf8.AsSpan();
+        var reader = new Utf8JsonReader(span);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName) continue;
+            var match = reader.ValueTextEquals("version"u8);
+            if (!reader.Read()) return null;
+            if (match) return reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            reader.Skip();
+        }
+        return null;
+    }
+
+    private async Task<string?> RunVersionAsync(string exe, CancellationToken ct)
     {
         (string, DateTime, long)? key = null;
+        try { var info = new FileInfo(exe); key = (info.FullName.ToUpperInvariant(), info.LastWriteTimeUtc, info.Length); if (_versionCache.TryGetValue(key.Value, out var c)) return c; } catch (IOException) { }
         try
         {
-            var info = new FileInfo(executable);
-            key = (info.FullName.ToUpperInvariant(), info.LastWriteTimeUtc, info.Length);
-            if (_versionCache.TryGetValue(key.Value, out var cached)) return cached;
+            var res = await ProcessRunner.RunAsync(new(exe, ["--version"]), TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+            if (res.TimedOut) return null;
+            if (key is not null) _versionCache[key.Value] = res.Output;
+            return res.Output;
         }
-        catch (IOException) { }
-
-        try
-        {
-            var result = await ProcessRunner.RunAsync(new CommandSpec(executable, ["--version"]), TimeSpan.FromSeconds(8), cancellationToken).ConfigureAwait(false);
-            if (result.TimedOut) return null;
-            if (key is not null) _versionCache[key.Value] = result.Output;
-            return result.Output;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return null;
-        }
+        catch (System.ComponentModel.Win32Exception) { return null; }
     }
 
-    /// <summary>The PE product version (<c>8.4.3.0</c> → <c>8.4.3</c>), or null if the executable has none.</summary>
     public static string? ReadFileVersion(string executable)
     {
         try
@@ -216,7 +228,6 @@ public sealed partial class BinaryScanner(StoragePaths paths)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>A version from the folder name (<c>redis-x64-5.0.14.1</c> → <c>5.0.14.1</c>), else its first number.</summary>
     public static string FallbackVersion(string root)
     {
         var name = Path.GetFileName(root);
@@ -230,27 +241,12 @@ public sealed partial class BinaryScanner(StoragePaths paths)
 
     private static string ResolveLink(string path)
     {
-        try
-        {
-            return new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
-        }
-        catch (IOException)
-        {
-            return path;
-        }
+        try { var info = new DirectoryInfo(path); return info.Attributes.HasFlag(FileAttributes.ReparsePoint) ? info.ResolveLinkTarget(true)?.FullName ?? path : path; }
+        catch (IOException) { return path; }
     }
 
-    private static IEnumerable<string> SafeEnumerateDirectories(string path)
-    {
-        try
-        {
-            return Directory.GetDirectories(path);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-    }
+    private static string NormalizeKey(string path) { try { return Path.GetFullPath(path).ToUpperInvariant(); } catch { return path.ToUpperInvariant(); } }
+    private static IEnumerable<string> SafeDirs(string path) { try { return Directory.GetDirectories(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; } }
 
     [GeneratedRegex(@"(?<![0-9.])\d+(?:\.\d+){1,3}(?![0-9])")]
     private static partial Regex VersionPattern();
