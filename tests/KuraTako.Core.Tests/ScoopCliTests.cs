@@ -207,6 +207,28 @@ public class ScoopCliTests
     }
 
     [Fact]
+    public void OnlyShimFailuresAreRetried()
+    {
+        const string shim = """
+            Linking ~\scoop\apps\mariadb\current => ~\scoop\apps\mariadb\13.1.2
+            Creating shim for 'aria_chk'.
+            Can't shim 'bin\aria_chk.exe': File doesn't exist.
+            """;
+        Assert.True(ScoopCli.IsShimFailure(shim));
+        Assert.Equal(ScoopCli.ShimRetryDelays, new[] { ScoopCli.RetryDelay(shim, 0)!.Value, ScoopCli.RetryDelay(shim, 1)!.Value });
+        Assert.Null(ScoopCli.RetryDelay(shim, ScoopCli.ShimRetryDelays.Count));
+        Assert.Null(ScoopCli.RetryDelay(shim, -1));
+        Assert.StartsWith("Can't shim 'bin\\aria_chk.exe': File doesn't exist. ", ScoopCli.DescribeFailure(shim));
+
+        // A download, hash or manifest problem fails the same way every time.
+        foreach (var other in (string[])["ERROR Couldn't find manifest for 'broken'.", "ERROR Hash check failed!", "下載中斷 中文", ""])
+        {
+            Assert.False(ScoopCli.IsShimFailure(other));
+            Assert.Null(ScoopCli.RetryDelay(other, 0));
+        }
+    }
+
+    [Fact]
     public void UnfinishedMeansTheAppFolderWithoutItsManifest()
     {
         var root = TestData.TempDirectory();
@@ -235,7 +257,7 @@ public class ScoopCliTests
         var root = FakeScoopRoot();
         TestData.Touch(Path.Combine(root, "apps", "mariadb", "current", "bin"), "aria_chk.exe");
         Assert.True(ScoopCli.IsUnfinished(root, "mariadb"));
-        var removal = BinaryRemoval.ForUnfinishedScoopPackage("mariadb", root)!;
+        var removal = BinaryRemoval.ForScoopPackage("mariadb", root)!;
 
         var result = await ProcessRunner.RunAsync(ScoopCli.UninstallPackage(removal.ScoopRoot!, removal.Package!, ScoopCli.PowerShellPath()),
             TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);

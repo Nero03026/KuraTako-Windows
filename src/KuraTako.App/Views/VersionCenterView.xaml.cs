@@ -94,41 +94,41 @@ public sealed partial class VersionCenterView : UserControl
     private Grid BuildPackageRow(ScoopPackage package)
     {
         var installed = _state.IsScoopPackageInstalled(package);
-        var removal = _state.RemovalFor(package);
+        var unfinished = !installed && _state.IsScoopPackageUnfinished(package);
         var title = Ui.Stack(Orientation.Horizontal, 8, children: [new TextBlock { Text = package.Label, Style = Ui.Resource<Style>("BodyStrongTextBlockStyle") }]);
         if (package.Recommended) title.Children.Add(Ui.Badge("推薦"));
         if (installed) title.Children.Add(Ui.Badge("已安裝"));
-        else if (removal is not null) title.Children.Add(Ui.Badge("上次安裝未完成", "SystemFillColorCautionBackgroundBrush"));
+        else if (unfinished) title.Children.Add(Ui.Badge("上次安裝未完成", "SystemFillColorCautionBackgroundBrush"));
 
         var text = Ui.Stack(spacing: 2, valign: VerticalAlignment.Center, children: [
             title,
             new TextBlock
             {
-                Text = removal is null ? package.Subtitle : "Scoop 沒有完成上次的安裝。重新安裝時會先清掉留下的檔案，也可以直接移除。",
+                Text = unfinished ? "Scoop 沒有完成上次的安裝。重新安裝時會先清掉留下的檔案，也可以直接移除。" : package.Subtitle,
                 Style = Ui.Resource<Style>("CaptionTextBlockStyle"), Opacity = 0.7, TextWrapping = TextWrapping.Wrap,
             },
         ]);
 
-        FrameworkElement? actions = null;
+        var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center);
         if (!installed)
         {
-            var verb = removal is null ? "安裝" : "重新安裝";
+            var verb = unfinished ? "重新安裝" : "安裝";
             var install = new Button { Content = verb, IsEnabled = !_state.IsScoopBusy, MinWidth = 72 };
             ToolTipService.SetToolTip(install, _state.IsScoopBusy ? "另一項 Scoop 作業正在進行" : $"以 Scoop {verb} {package.DisplayName}");
             AutomationProperties.SetName(install, $"{verb} {package.DisplayName}");
             install.Click += async (_, _) => await _window.InstallWithScoopAsync(package);
-            var copy = Ui.IconButton("\uE8C8", "複製 Scoop 安裝指令", (_, _) => { Shell.CopyToClipboard(package.InstallCommand); _state.Notify($"已複製「{package.InstallCommand}」，可貼到 PowerShell 自行執行。"); });
-            var row = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, install, copy);
-            if (removal is not null)
-            {
-                var remove = Ui.IconButton("\uE74D", $"以 Scoop 移除未完成的 {package.Name}",
-                    async (_, _) => await ConfirmRemoveAsync(package.DisplayName, removal, () => _state.RemoveUnfinishedAsync(package), unfinished: true));
-                remove.IsEnabled = !_state.IsScoopBusy;
-                row.Children.Add(remove);
-            }
-            actions = row;
+            actions.Children.Add(install);
+            actions.Children.Add(Ui.IconButton("\uE8C8", "複製 Scoop 安裝指令", (_, _) => { Shell.CopyToClipboard(package.InstallCommand); _state.Notify($"已複製「{package.InstallCommand}」，可貼到 PowerShell 自行執行。"); }));
         }
-        return Ui.TwoCol(text, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, padding: new Thickness(0, 4, 0, 4));
+        // Installed in the user's own Scoop, or left there by a failed install (a global Scoop needs administrator rights).
+        if (_state.RemovalFor(package) is { } removal)
+        {
+            var remove = Ui.IconButton("\uE74D", unfinished ? $"以 Scoop 移除未完成的 {package.Name}" : $"以 Scoop 移除 {package.Name}",
+                async (_, _) => await ConfirmRemoveAsync(package.DisplayName, removal, () => _state.RemoveScoopPackageAsync(package), unfinished));
+            remove.IsEnabled = !_state.IsScoopBusy;
+            actions.Children.Add(remove);
+        }
+        return Ui.TwoCol(text, actions.Children.Count > 0 ? actions : null, new GridLength(1, GridUnitType.Star), GridLength.Auto, padding: new Thickness(0, 4, 0, 4));
     }
 
     private Grid BuildBinaryRow(InstalledBinary binary)
