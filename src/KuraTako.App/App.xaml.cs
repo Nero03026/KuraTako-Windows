@@ -1,19 +1,43 @@
+using KuraTako.App.ViewModels;
+using KuraTako.Core.Storage;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
 namespace KuraTako.App;
 
 public partial class App : Application
 {
-    private Window? _window;
+    private MainWindow? _window;
 
     public App()
     {
         InitializeComponent();
+        UnhandledException += (_, e) => WriteCrashLog(e.Exception, e.Message);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => WriteCrashLog(e.ExceptionObject as Exception, "AppDomain");
+        TaskScheduler.UnobservedTaskException += (_, e) => WriteCrashLog(e.Exception, "UnobservedTask");
     }
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    public AppState? State { get; private set; }
+
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        _window = new MainWindow();
+        State = new AppState(DispatcherQueue.GetForCurrentThread());
+        _window = new MainWindow(State);
         _window.Activate();
+        await State.InitializeAsync();
+        if (State.Instances.FirstOrDefault() is { } first) _window.SelectInstance(first);
+    }
+
+    private static void WriteCrashLog(Exception? exception, string message)
+    {
+        try
+        {
+            var paths = (Current as App)?.State?.Paths
+                ?? new StoragePaths(Environment.GetEnvironmentVariable(AppState.HomeVariable));
+            Directory.CreateDirectory(paths.BaseDirectory);
+            File.AppendAllText(paths.CrashLogFile, $"[{DateTimeOffset.Now:O}] {message}\r\n{exception}\r\n\r\n");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

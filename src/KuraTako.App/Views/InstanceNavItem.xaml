@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="KuraTako.App.Views.InstanceNavItem"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <Grid ColumnSpacing="10">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <StackPanel VerticalAlignment="Center">
+      <TextBlock Text="{x:Bind ViewModel.Name, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+      <TextBlock Text="{x:Bind ViewModel.Subtitle, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.65" />
+    </StackPanel>
+    <Ellipse Grid.Column="1" Width="9" Height="9" Margin="0,0,8,0" VerticalAlignment="Center"
+             Fill="{x:Bind ViewModel.StatusBrush, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ViewModel.StatusLabel, Mode=OneWay}" />
+  </Grid>
+</UserControl>
