@@ -18,8 +18,9 @@
 ## 2. 執行檔來源
 
 1. **Scoop**（取代 Homebrew）✅：掃描使用者安裝（`SCOOP` 環境變數，預設 `%USERPROFILE%\scoop`）與全域安裝（`SCOOP_GLOBAL`，預設 `%ProgramData%\scoop`）的 `apps\<app>\current`。
+   - 只算 Scoop 已安裝完成的套件，判斷方式與 Scoop 本身相同：`current` 裡有 `scoop-manifest.json`（舊版 Scoop 為 `manifest.json`），這是安裝的最後一步。安裝中途失敗（例如建立 shim 時失敗）會留下檔案與 `current`，但沒有這個檔案；Scoop 視為失敗的安裝，下次 `scoop install` 會先移除再重裝。版本中心的「已安裝」、執行檔掃描與 `mongosh` 搜尋都採用這個判斷。
    - 不採用 winget / Chocolatey：多數資料庫套件是 MSI 安裝程式，需要管理員權限並會註冊系統服務。
-   - `current` 是指向版本目錄的 junction。掃描時解析成實際的版本目錄（例如 `apps\postgresql\17.2`），實例記錄的是這個路徑：之後 `scoop update` 不會讓既有實例默默換成新的主要版本（PostgreSQL、MySQL 的資料檔跨主要版本不相容）。版本號取自該目錄的 `manifest.json`。
+   - `current` 是指向版本目錄的 junction。掃描時解析成實際的版本目錄（例如 `apps\postgresql\17.2`），實例記錄的是這個路徑：之後 `scoop update` 不會讓既有實例默默換成新的主要版本（PostgreSQL、MySQL 的資料檔跨主要版本不相容）。版本號取自該目錄的 `scoop-manifest.json`（或 `manifest.json`）。掃描結果依「哪些套件已安裝完成、`current` 指向哪個版本」快取：安裝、修復與 `scoop update` 都只改動 `apps\<app>` 內部，`apps` 資料夾本身的修改時間不會變。
    - 套件名稱比對：引擎基本名稱，或加上數字 / `-lts` / `-rc` 後綴（`mysql57`、`postgresql16`、`mysql-lts`）；`mysql-workbench`、`mongodb-compass` 等工具不會被誤認。
    - 版本中心為每個引擎列出 Scoop 安裝指令（`ScoopCatalog`，對應 macOS 版的 `HomebrewFormulaCatalog`）。套件名稱已於 2026-12-18 查證：
 
@@ -35,11 +36,13 @@
 
    - **在 App 內安裝 Scoop 與套件** ✅（`ScoopCli`）：版本中心可一鍵安裝 Scoop 本身與各引擎版本；啟動時若沒有 Scoop（且開著 Scoop 掃描）會詢問是否安裝，可勾選「不再詢問」或在設定頁關閉（`promptInstallScoop`）。
      - 以 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand` 執行，所有值經 `SafeFormat.PowerShellQuote` 處理；輸出逐行顯示在版本中心的進度卡片，失敗時自動展開，摘要取最後一行錯誤（去掉 Scoop 的 `ERROR` 標記）。
+       - 沒有主控台時，Windows PowerShell 會把 `Write-Host`（Scoop 的進度訊息都用它）與錯誤記錄以 CLIXML 寫到 stderr，而且整段要等行程結束才送出。所以 Scoop 與官方安裝程式的呼叫都以 `*>&1` 合併到輸出，再由腳本內的 `Write-PlainLine` 轉成一般文字（`-NoNewline` 的片段併成一行）；腳本本身的終止錯誤由 `trap` 以 `ERROR …` 輸出。執行官方安裝程式時改用 `$ErrorActionPreference = 'Continue'`，與在主控台執行相同，避免原生程式寫到 stderr 就中斷。
+       - `Can't shim …`（Scoop 建立 shim 時找不到檔案）多半是防毒軟體正在掃描剛解壓縮的執行檔，檔案其實已完整：摘要後會附上說明，請使用者再按一次「安裝」。
      - Scoop 本身：下載官方 `get.scoop.sh` 到暫存檔後以 `-ScoopDir` 執行，安裝到 `%SCOOP%`（預設 `%USERPROFILE%\scoop`）。安裝程式只改目前使用者的 `PATH`（HKCU）；它拒絕以系統管理員身分執行，與 App 的 `asInvoker` 一致。
      - 執行原則：本行程已用 `Bypass`，但之後使用者在終端機執行 `scoop` 需要 `RemoteSigned`。只有在 CurrentUser 為 `Restricted`，或為 `Undefined` 且 LocalMachine 也不允許時，才依 Scoop 官方步驟設為 `RemoteSigned -Scope CurrentUser`。確認對話框會列出這項與 `PATH` 的變更。
      - 缺少 Git 時以 Scoop 一併安裝（`scoop update` 與新增 bucket 都需要）；`versions`、`extras` 等 bucket 在安裝前自動加入。
      - 一次只執行一項安裝，逾時 30 分鐘；取消或關閉 App 會結束整個行程樹，Scoop 下次安裝時會自行清除未完成的部分。完成後重新掃描執行檔並更新各實例的 CLI 指令。
-     - 測試：指令產生與失敗摘要有單元測試，另有兩個僅在 Windows 執行的測試讓腳本實際跑在假的 `scoop.ps1` 上（含中文輸出）。真正的官方安裝程式不在測試中執行，因為它會修改使用者的 `PATH`。
+     - 測試：指令產生與失敗摘要有單元測試，另有四個僅在 Windows 執行的測試讓腳本實際跑在假的 `scoop.ps1` 上（含中文輸出、`Write-Host`／錯誤記錄轉成文字、終止錯誤）。真正的官方安裝程式不在測試中執行，因為它會修改使用者的 `PATH`。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
 2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。仍被實例使用的版本不能移除。
    - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。
