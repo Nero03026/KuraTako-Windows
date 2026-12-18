@@ -18,6 +18,7 @@ public sealed class AppState : ObservableObject
     private readonly string _settingsFile;
     private readonly DispatcherQueueTimer _monitor;
     private HashSet<string> _installedScoopPackages = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _unfinishedScoopPackages = new(StringComparer.OrdinalIgnoreCase);
     private Task _scoopTask = Task.CompletedTask;
 
     public AppState(DispatcherQueue dispatcher)
@@ -69,6 +70,8 @@ public sealed class AppState : ObservableObject
     public string ScoopInstallRoot => ScoopCli.UserRoot();
     public bool IsScoopInstalled => ScoopCli.IsInstalled(ScoopInstallRoot);
     public bool IsScoopPackageInstalled(ScoopPackage package) => _installedScoopPackages.Contains(package.Name);
+    /// <summary>A failed install of the package is left in the user's Scoop (<see cref="ScoopCli.IsUnfinished"/>).</summary>
+    public bool IsScoopPackageUnfinished(ScoopPackage package) => _unfinishedScoopPackages.Contains(package.Name);
 
     public event Action<string, bool>? Notified;
     public event Action<ScoopJob>? ScoopJobFinished;
@@ -200,13 +203,20 @@ public sealed class AppState : ObservableObject
     }
 
     public BinaryRemoval? RemovalFor(InstalledBinary binary) => BinaryRemoval.For(binary, ScoopInstallRoot, Paths);
+    public BinaryRemoval? RemovalFor(ScoopPackage package) =>
+        IsScoopPackageUnfinished(package) ? BinaryRemoval.ForUnfinishedScoopPackage(package.Name, ScoopInstallRoot) : null;
     public List<InstanceViewModel> InstancesUsing(BinaryRemoval removal) => Instances.Where(i => removal.IsUsedBy(i.Instance)).ToList();
 
-    /// <summary>Removes an installed version as <see cref="RemovalFor"/> describes; the caller has confirmed.</summary>
-    public async Task RemoveBinaryAsync(InstalledBinary binary)
+    /// <summary>Removes an installed version as <see cref="RemovalFor(InstalledBinary)"/> describes; the caller has confirmed.</summary>
+    public Task RemoveBinaryAsync(InstalledBinary binary) =>
+        RemovalFor(binary) is { } removal ? RemoveAsync(removal, $"{binary.Engine.DisplayName()} {binary.Version}") : Task.CompletedTask;
+
+    /// <summary>Removes what a failed install of the package left behind (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
+    public Task RemoveUnfinishedAsync(ScoopPackage package) =>
+        RemovalFor(package) is { } removal ? RemoveAsync(removal, package.DisplayName) : Task.CompletedTask;
+
+    private async Task RemoveAsync(BinaryRemoval removal, string label)
     {
-        if (RemovalFor(binary) is not { } removal) return;
-        var label = $"{binary.Engine.DisplayName()} {binary.Version}";
         if (InstancesUsing(removal) is { Count: > 0 } users)
         {
             Notify($"仍有實例使用 {label}（{string.Join("、", users.Select(u => u.Name))}），請先刪除這些實例。", isError: true);
@@ -215,7 +225,7 @@ public sealed class AppState : ObservableObject
         switch (removal.Kind)
         {
             case BinaryRemovalKind.ForgetFolder:
-                SaveSettings(Settings with { CustomBinaryDirectories = Settings.CustomBinaryDirectories.Where(d => !string.Equals(d, binary.RootDirectory, StringComparison.OrdinalIgnoreCase)).ToList() });
+                SaveSettings(Settings with { CustomBinaryDirectories = Settings.CustomBinaryDirectories.Where(d => !string.Equals(d, removal.Directory, StringComparison.OrdinalIgnoreCase)).ToList() });
                 await RescanBinariesAsync();
                 break;
             case BinaryRemovalKind.DeleteFolder:
@@ -245,7 +255,8 @@ public sealed class AppState : ObservableObject
         try
         {
             var settings = Settings;
-            var (roots, found, installedPkgs) = await Task.Run(async () =>
+            var userRoot = ScoopInstallRoot;
+            var (roots, found, installedPkgs, unfinishedPkgs) = await Task.Run(async () =>
             {
                 var allRoots = BinaryScanner.DefaultScoopRoots();
                 var scanRoots = settings.AutoScanScoop ? allRoots : [];
@@ -253,10 +264,15 @@ public sealed class AppState : ObservableObject
                 var pkgs = new HashSet<string>(
                     ScoopCatalog.All.Where(p => allRoots.Any(r => ScoopCli.IsInstalled(r, p))).Select(p => p.Name),
                     StringComparer.OrdinalIgnoreCase);
-                return (scanRoots, binaries, pkgs);
+                // Only the user's own Scoop: KuraTako can't uninstall from the global one, which needs administrator rights.
+                var unfinished = new HashSet<string>(
+                    ScoopCatalog.All.Where(p => !pkgs.Contains(p.Name) && ScoopCli.IsUnfinished(userRoot, p.Name)).Select(p => p.Name),
+                    StringComparer.OrdinalIgnoreCase);
+                return (scanRoots, binaries, pkgs, unfinished);
             });
             ScoopRoots = roots;
             _installedScoopPackages = installedPkgs;
+            _unfinishedScoopPackages = unfinishedPkgs;
             Binaries.ReplaceAll(found);
             OnPropertyChanged(nameof(ScoopRoots));
         }

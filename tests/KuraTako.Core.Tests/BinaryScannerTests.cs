@@ -225,6 +225,11 @@ public class BinaryScannerTests
         var custom = TestData.TempDirectory();
         Assert.Equal(new BinaryRemoval(BinaryRemovalKind.ForgetFolder, custom), BinaryRemoval.For(Binary(BinarySource.Custom, custom), scoop, paths));
         Assert.Empty(BinaryRemoval.For(Binary(BinarySource.Custom, custom), scoop, paths)!.ScoopVersions());
+
+        // A failed install lists no binary, but removes the same way, and instances inside it block it the same way.
+        Assert.Equal(removal, BinaryRemoval.ForUnfinishedScoopPackage("mariadb", scoop));
+        Assert.Null(BinaryRemoval.ForUnfinishedScoopPackage("..", scoop));
+        Assert.Null(BinaryRemoval.ForUnfinishedScoopPackage("mariadb'; rm -r ~", scoop));
     }
 
     private static DatabaseInstance Instance(string root) => new()
