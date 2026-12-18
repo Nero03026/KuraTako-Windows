@@ -141,13 +141,27 @@ public static class ScoopCli
     public static string DescribeFailure(string output)
     {
         var summary = SummarizeFailure(output);
-        return summary.StartsWith("Can't shim ", StringComparison.OrdinalIgnoreCase) ? $"{summary} {ShimFailureHint}" : summary;
+        return IsShimFailure(output) ? $"{summary} {ShimFailureHint}" : summary;
     }
 
     // Scoop checks each file to shim right after extracting it; an antivirus still scanning the new executables can
-    // hide one for that moment although it is there (the case this was found with ran ESET). The next install cleans
-    // up the failed one first and usually passes.
-    internal const string ShimFailureHint = "剛解壓縮的檔案暫時無法讀取，可能是防毒軟體正在掃描新檔案。請再按一次「安裝」：Scoop 會先清除這次未完成的安裝，再重新安裝。";
+    // hide one for that moment although it is there (the case this was found with ran ESET, right after downloading
+    // the package). The next install cleans up the failed one first and passes, so the App retries it by itself.
+    internal const string ShimFailureHint = "剛解壓縮的檔案暫時無法讀取，通常是防毒軟體還在掃描新檔案，自動重試後仍未成功。請稍後再按「重新安裝」：Scoop 會先清除這次未完成的安裝，再重新安裝。";
+
+    /// <summary>Scoop stopped at <c>Can't shim '…': File doesn't exist.</c> (see <see cref="ShimFailureHint"/>).</summary>
+    public static bool IsShimFailure(string output) =>
+        SummarizeFailure(output).StartsWith("Can't shim ", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The waits before installing again after a <see cref="IsShimFailure">shim failure</see>, one per retry.</summary>
+    public static IReadOnlyList<TimeSpan> ShimRetryDelays { get; } = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
+
+    /// <summary>
+    /// How long to wait before running a failed <c>scoop install</c> again, or null to give up: only a
+    /// <see cref="IsShimFailure">shim failure</see> is retried, <see cref="ShimRetryDelays"/> times.
+    /// </summary>
+    public static TimeSpan? RetryDelay(string output, int retriesSoFar) =>
+        retriesSoFar >= 0 && retriesSoFar < ShimRetryDelays.Count && IsShimFailure(output) ? ShimRetryDelays[retriesSoFar] : null;
 
     private static bool IsCliXml(ReadOnlySpan<char> line) =>
         line.Equals("#< CLIXML", StringComparison.Ordinal) || (line.StartsWith("<Objs ", StringComparison.Ordinal) && line.EndsWith("</Objs>", StringComparison.Ordinal));
