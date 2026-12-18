@@ -14,7 +14,7 @@
 
 - **C# / .NET 10** + **WinUI 3**（Windows App SDK，unpackaged、隨附執行環境，使用者不需另外安裝）
 - 支援 **Windows 10 2004（19041）以上**，`x64` 與 `ARM64`
-- 執行檔來源：**Scoop**（使用者層級安裝，不需管理員權限）與自訂資料夾（解壓縮的官方 ZIP）；與 macOS 版共用格式的遠端 `manifest.json` 下載尚在規劃中
+- 執行檔來源：**Scoop**（使用者層級安裝，不需管理員權限；可在 App 內一鍵安裝 Scoop 與各資料庫版本）與自訂資料夾（解壓縮的官方 ZIP）；與 macOS 版共用格式的遠端 `manifest.json` 下載尚在規劃中
 
 ## 專案結構
 

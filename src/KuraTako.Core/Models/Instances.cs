@@ -108,6 +108,8 @@ public sealed record AppSettings
     public string? PreferredDbClient { get; init; }
     public QuitBehavior QuitBehavior { get; init; } = QuitBehavior.StopAll;
     public bool AutoScanScoop { get; init; } = true;
+    /// <summary>At launch, offer to install Scoop when it is missing (until the user says not to ask again).</summary>
+    public bool PromptInstallScoop { get; init; } = true;
     /// <summary>Folders the user added in the version center (e.g. an extracted official ZIP).</summary>
     public IReadOnlyList<string> CustomBinaryDirectories { get; init; } = [];
 }

@@ -2,7 +2,8 @@
 <UserControl
     x:Class="KuraTako.App.Views.InstanceDetailView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:KuraTako.App.ViewModels">
 
   <UserControl.Resources>
     <Style x:Key="CardStyle" TargetType="Border">
@@ -14,6 +15,27 @@
     </Style>
     <Style x:Key="LabelStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
       <Setter Property="Opacity" Value="0.65" />
+    </Style>
+    <!-- Read-only values look like a field but are a TextBlock: a wrapping TextBox keeps its old line breaks and
+         height when its width changes (e.g. the nav pane opening), cutting the command off. -->
+    <Style x:Key="ValueBoxStyle" TargetType="Border">
+      <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />
+      <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+      <Setter Property="Padding" Value="11,5,11,6" />
+      <Setter Property="MinHeight" Value="32" />
+    </Style>
+    <Style x:Key="ValueTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="IsTextSelectionEnabled" Value="True" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="PathStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+      <Setter Property="Opacity" Value="0.85" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="IsTextSelectionEnabled" Value="True" />
     </Style>
   </UserControl.Resources>
 
@@ -36,7 +58,8 @@
         <TextBlock Text="{x:Bind ViewModel.Name, Mode=OneWay}" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
         <StackPanel Orientation="Horizontal" Spacing="10">
           <Border Padding="8,2" CornerRadius="10" Background="{x:Bind ViewModel.StatusBrush, Mode=OneWay}">
-            <TextBlock Text="{x:Bind ViewModel.StatusLabel, Mode=OneWay}" Foreground="White" Style="{StaticResource CaptionTextBlockStyle}" />
+            <!-- Dark text: at least 4.5:1 on every status color (white is only 2.2:1 on the running green). -->
+            <TextBlock Text="{x:Bind ViewModel.StatusLabel, Mode=OneWay}" Foreground="#FF1C1C1E" Style="{StaticResource CaptionTextBlockStyle}" />
           </Border>
           <TextBlock Text="{x:Bind ViewModel.Details, Mode=OneWay}" VerticalAlignment="Center" Opacity="0.75" TextTrimming="CharacterEllipsis" />
         </StackPanel>
@@ -55,10 +78,10 @@
             <TextBlock Text="停止" />
           </StackPanel>
         </Button>
-        <Button Click="OnRestart" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}" ToolTipService.ToolTip="重新啟動" AutomationProperties.Name="重新啟動">
+        <Button Style="{StaticResource IconButtonStyle}" Click="OnRestart" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}" ToolTipService.ToolTip="重新啟動" AutomationProperties.Name="重新啟動">
           <FontIcon Glyph="&#xE72C;" FontSize="14" />
         </Button>
-        <Button ToolTipService.ToolTip="更多動作" AutomationProperties.Name="更多動作">
+        <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="更多動作" AutomationProperties.Name="更多動作">
           <FontIcon Glyph="&#xE712;" FontSize="14" />
           <Button.Flyout>
             <MenuFlyout Placement="BottomEdgeAlignedRight">
@@ -133,8 +156,10 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                   </Grid.ColumnDefinitions>
-                  <TextBox IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" Text="{x:Bind ViewModel.ConnectionUrl, Mode=OneWay}" />
-                  <Button Grid.Column="1" Click="OnCopyUrl" ToolTipService.ToolTip="複製連線網址" AutomationProperties.Name="複製連線網址">
+                  <Border Style="{StaticResource ValueBoxStyle}">
+                    <TextBlock Style="{StaticResource ValueTextStyle}" Text="{x:Bind ViewModel.ConnectionUrl, Mode=OneWay}" AutomationProperties.Name="連線網址" />
+                  </Border>
+                  <Button Style="{StaticResource IconButtonStyle}" Grid.Column="1" VerticalAlignment="Top" Click="OnCopyUrl" ToolTipService.ToolTip="複製連線網址" AutomationProperties.Name="複製連線網址">
                     <FontIcon Glyph="&#xE8C8;" FontSize="14" />
                   </Button>
                 </Grid>
@@ -147,11 +172,14 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                   </Grid.ColumnDefinitions>
-                  <TextBox IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" Text="{x:Bind ViewModel.CliCommand, Mode=OneWay}" />
-                  <Button Grid.Column="1" Click="OnCopyCli" ToolTipService.ToolTip="複製指令" AutomationProperties.Name="複製指令">
+                  <!-- Wrapped: the port and user come last and must not be scrolled out of sight. -->
+                  <Border Style="{StaticResource ValueBoxStyle}">
+                    <TextBlock Style="{StaticResource ValueTextStyle}" Text="{x:Bind ViewModel.CliCommand, Mode=OneWay}" AutomationProperties.Name="命令列指令" />
+                  </Border>
+                  <Button Style="{StaticResource IconButtonStyle}" Grid.Column="1" VerticalAlignment="Top" Click="OnCopyCli" ToolTipService.ToolTip="複製指令" AutomationProperties.Name="複製指令">
                     <FontIcon Glyph="&#xE8C8;" FontSize="14" />
                   </Button>
-                  <Button Grid.Column="2" Click="OnOpenCli" AutomationProperties.Name="開啟 CLI" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
+                  <Button Grid.Column="2" VerticalAlignment="Top" Click="OnOpenCli" AutomationProperties.Name="開啟 CLI" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                       <FontIcon Glyph="&#xE756;" FontSize="14" />
                       <TextBlock Text="開啟 CLI" />
@@ -159,7 +187,7 @@
                   </Button>
                 </Grid>
               </StackPanel>
-              <TextBlock x:Name="CliMissingHint" Visibility="Collapsed" TextWrapping="Wrap" Opacity="0.75" IsTextSelectionEnabled="True" />
+              <InfoBar x:Name="CliMissingInfo" Severity="Informational" IsClosable="False" IsOpen="False" />
               <StackPanel Orientation="Horizontal" Spacing="12">
                 <Button Click="OnTestConnection" AutomationProperties.Name="測試連線" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
                   <StackPanel Orientation="Horizontal" Spacing="8">
@@ -178,7 +206,23 @@
               <TextBlock Text="選項" Style="{StaticResource BodyStrongTextBlockStyle}" />
               <ToggleSwitch x:Name="AutoStartSwitch" Header="開啟 KuraTako 時自動啟動此實例" Toggled="OnAutoStartToggled" />
               <ToggleSwitch x:Name="LockConfigSwitch" Header="鎖定自訂設定檔（啟動時不重新產生，保留手動修改）" Toggled="OnLockConfigToggled" />
-              <TextBlock x:Name="PathsText" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.65" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+              <Grid ColumnSpacing="16" RowSpacing="6" Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="伺服器" Style="{StaticResource LabelStyle}" />
+                <TextBlock x:Name="ServerPathText" Grid.Column="1" Style="{StaticResource PathStyle}" />
+                <TextBlock Grid.Row="1" Text="資料目錄" Style="{StaticResource LabelStyle}" />
+                <TextBlock x:Name="DataPathText" Grid.Row="1" Grid.Column="1" Style="{StaticResource PathStyle}" />
+                <TextBlock Grid.Row="2" Text="設定檔" Style="{StaticResource LabelStyle}" />
+                <TextBlock x:Name="ConfigPathText" Grid.Row="2" Grid.Column="1" Style="{StaticResource PathStyle}" />
+              </Grid>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -209,8 +253,8 @@
               </Style>
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
-              <DataTemplate x:DataType="x:String">
-                <TextBlock Text="{x:Bind}" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+              <DataTemplate x:DataType="vm:LogLine">
+                <TextBlock Text="{x:Bind Text}" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
               </DataTemplate>
             </ListView.ItemTemplate>
           </ListView>

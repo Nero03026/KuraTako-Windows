@@ -12,33 +12,67 @@ namespace KuraTako.App.Views;
 public sealed partial class InstanceDetailView : UserControl
 {
     private readonly AppState _state;
-    private readonly ObservableCollection<string> _filtered = [];
+    private readonly MainWindow _window;
+    private readonly ObservableCollection<LogLine> _filtered = [];
     private bool _suppressToggles;
 
-    public InstanceDetailView(AppState state, InstanceViewModel viewModel)
+    public InstanceDetailView(AppState state, MainWindow window, InstanceViewModel viewModel)
     {
         _state = state;
+        _window = window;
         ViewModel = viewModel;
         InitializeComponent();
+        InfoBars.CollapseWhenClosed(CliMissingInfo);
 
         _suppressToggles = true;
         AutoStartSwitch.IsOn = viewModel.AutoStart;
         LockConfigSwitch.IsOn = viewModel.LockCustomConfig;
         _suppressToggles = false;
-        CliSection.Visibility = viewModel.HasCli ? Visibility.Visible : Visibility.Collapsed;
-        if (!viewModel.HasCli && viewModel.Engine == DatabaseEngineType.MongoDb)
-        {
-            // The MongoDB server ZIP has no shell; point to the separate mongosh package.
-            var install = ScoopCatalog.All.First(p => p.Name == "mongosh").InstallCommand;
-            CliMissingHint.Text = $"找不到 mongosh，無法開啟 CLI。請用 Scoop 安裝（{install}）或安裝官方 MSI，之後重新選取此實例。";
-            CliMissingHint.Visibility = Visibility.Visible;
-        }
+        UpdateCliSection();
         var layout = state.Paths.InstanceLayout(viewModel.Id);
-        PathsText.Text = $"伺服器：{viewModel.Instance.ServerBinaryPath}\n資料目錄：{layout.DataDirectory}\n設定檔：{layout.ConfigFile(viewModel.Engine)}";
+        ServerPathText.Text = viewModel.Instance.ServerBinaryPath;
+        DataPathText.Text = layout.DataDirectory;
+        ConfigPathText.Text = layout.ConfigFile(viewModel.Engine);
         LogList.ItemsSource = viewModel.Logs;
 
-        Loaded += (_, _) => ViewModel.Logs.CollectionChanged += OnLogsChanged;
-        Unloaded += (_, _) => ViewModel.Logs.CollectionChanged -= OnLogsChanged;
+        Loaded += (_, _) =>
+        {
+            ViewModel.Logs.CollectionChanged += OnLogsChanged;
+            ViewModel.PropertyChanged += OnViewModelChanged;
+            _state.PropertyChanged += OnStateChanged;
+        };
+        Unloaded += (_, _) =>
+        {
+            ViewModel.Logs.CollectionChanged -= OnLogsChanged;
+            ViewModel.PropertyChanged -= OnViewModelChanged;
+            _state.PropertyChanged -= OnStateChanged;
+        };
+    }
+
+    private void OnViewModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(InstanceViewModel.HasCli)) UpdateCliSection();
+    }
+
+    private void OnStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppState.IsScoopBusy)) UpdateCliSection();
+    }
+
+    /// <summary>The CLI row, or for MongoDB without mongosh (the server ZIP has no shell) a way to install it.</summary>
+    private void UpdateCliSection()
+    {
+        CliSection.Visibility = ViewModel.HasCli ? Visibility.Visible : Visibility.Collapsed;
+        var missingMongosh = !ViewModel.HasCli && ViewModel.Engine == DatabaseEngineType.MongoDb;
+        CliMissingInfo.IsOpen = missingMongosh;
+        if (!missingMongosh) return;
+
+        var mongosh = ScoopCatalog.All.First(p => p.Name == "mongosh");
+        CliMissingInfo.Title = "找不到 mongosh";
+        CliMissingInfo.Message = "MongoDB 伺服器沒有附命令列工具，需另外安裝 mongosh 才能開啟 CLI。";
+        var install = new Button { Content = _state.IsScoopBusy ? "安裝進行中…" : "以 Scoop 安裝", IsEnabled = !_state.IsScoopBusy };
+        install.Click += async (_, _) => await _window.InstallWithScoopAsync(mongosh);
+        CliMissingInfo.ActionButton = install;
     }
 
     public InstanceViewModel ViewModel { get; }
@@ -111,15 +145,15 @@ public sealed partial class InstanceDetailView : UserControl
 
     private void OnAutoStartToggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressToggles) return;
         var on = AutoStartSwitch.IsOn;
+        if (_suppressToggles || on == ViewModel.AutoStart) return;
         _state.UpdateOptions(ViewModel, o => o with { AutoStart = on });
     }
 
     private void OnLockConfigToggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressToggles) return;
         var on = LockConfigSwitch.IsOn;
+        if (_suppressToggles || on == ViewModel.LockCustomConfig) return;
         _state.UpdateOptions(ViewModel, o => o with { LockCustomConfig = on });
     }
 
@@ -147,7 +181,7 @@ public sealed partial class InstanceDetailView : UserControl
         else
         {
             _filtered.Clear();
-            foreach (var line in ViewModel.Logs.Where(l => l.Contains(filter, StringComparison.OrdinalIgnoreCase))) _filtered.Add(line);
+            foreach (var line in ViewModel.Logs.Where(l => l.Text.Contains(filter, StringComparison.OrdinalIgnoreCase))) _filtered.Add(line);
             LogList.ItemsSource = _filtered;
         }
         ScrollToEnd();
@@ -158,15 +192,14 @@ public sealed partial class InstanceDetailView : UserControl
         var filter = FilterBox.Text.Trim();
         if (filter.Length > 0 && e.Action == NotifyCollectionChangedAction.Add && e.NewItems is not null)
         {
-            foreach (var line in e.NewItems.OfType<string>().Where(l => l.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+            foreach (var line in e.NewItems.OfType<LogLine>().Where(l => l.Text.Contains(filter, StringComparison.OrdinalIgnoreCase)))
                 _filtered.Add(line);
         }
         if (e.Action == NotifyCollectionChangedAction.Add) ScrollToEnd();
     }
 
     /// <summary>
-    /// Scrolls the log to the bottom after layout. Not ScrollIntoView: log lines are strings, and a repeated
-    /// line would scroll to its first occurrence.
+    /// Scrolls the log to the bottom after layout, once the new rows have been measured.
     /// </summary>
     private void ScrollToEnd()
     {

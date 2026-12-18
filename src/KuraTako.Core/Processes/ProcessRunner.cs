@@ -15,17 +15,23 @@ public static class ProcessRunner
     /// <summary>
     /// Runs the command and returns its exit code with stdout and stderr interleaved by line.
     /// On timeout or cancellation the whole process tree is killed; timeout is reported via
-    /// <see cref="ProcessResult.TimedOut"/>, cancellation by throwing.
+    /// <see cref="ProcessResult.TimedOut"/>, cancellation by throwing. <paramref name="onLine"/>, if given, also
+    /// receives each line as it arrives (on a pool thread), for live progress.
     /// </summary>
     /// <exception cref="System.ComponentModel.Win32Exception">The executable could not be started.</exception>
-    public static async Task<ProcessResult> RunAsync(CommandSpec spec, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    public static async Task<ProcessResult> RunAsync(CommandSpec spec, TimeSpan? timeout = null, CancellationToken cancellationToken = default,
+        Action<string>? onLine = null)
     {
         using var process = new Process { StartInfo = CreateStartInfo(spec) };
         var output = new StringBuilder();
         var gate = new object();
         void OnLine(string line)
         {
-            lock (gate) output.AppendLine(line);
+            lock (gate)
+            {
+                output.AppendLine(line);
+                onLine?.Invoke(line); // inside the lock: stdout and stderr pumps call in, and order must match the output
+            }
         }
 
         process.Start();
@@ -92,7 +98,6 @@ public static class ProcessRunner
         catch (System.ComponentModel.Win32Exception) { } // access denied or exiting
     }
 
-    /// <summary>The most useful line of a failed command's output, for an error message.</summary>
     /// <summary>
     /// The line that explains a failure: the first one carrying an error marker (PostgreSQL <c>FATAL:</c>,
     /// MySQL <c>[ERROR]</c>, <c>initdb: error:</c> …), cut to start at the marker so log prefixes such as

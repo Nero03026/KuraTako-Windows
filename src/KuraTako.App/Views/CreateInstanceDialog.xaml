@@ -9,12 +9,16 @@
     DefaultButton="Primary"
     PrimaryButtonClick="OnPrimaryButtonClick">
 
-  <ScrollViewer MaxHeight="560" Width="460">
-    <StackPanel Spacing="14" Padding="0,0,12,0">
+  <ScrollViewer x:Name="FormScroller" MaxHeight="560" Width="460">
+    <StackPanel x:Name="FormPanel" Spacing="14">
       <ComboBox x:Name="EngineCombo" Header="引擎" HorizontalAlignment="Stretch" SelectionChanged="OnEngineChanged" />
-      <ComboBox x:Name="VersionCombo" Header="版本（執行檔來源）" HorizontalAlignment="Stretch" SelectionChanged="OnVersionChanged" />
-      <InfoBar x:Name="NoBinaryInfo" Severity="Warning" IsClosable="False" IsOpen="False" Title="尚未偵測到此引擎的執行檔"
-               Message="請到「版本中心」新增已解壓縮的官方 ZIP 資料夾，或以 Scoop 安裝後重新掃描。" />
+      <ComboBox x:Name="VersionCombo" Header="版本（執行檔來源）" PlaceholderText="尚未安裝" HorizontalAlignment="Stretch" SelectionChanged="OnVersionChanged" />
+      <InfoBar x:Name="NoBinaryInfo" Severity="Warning" IsClosable="False" IsOpen="False" Title="尚未安裝此引擎"
+               Message="可在「版本中心」以 Scoop 一鍵安裝。">
+        <InfoBar.ActionButton>
+          <Button Content="前往版本中心" Click="OnGoToVersionCenter" />
+        </InfoBar.ActionButton>
+      </InfoBar>
       <TextBox x:Name="NameBox" Header="實例名稱" />
       <NumberBox x:Name="PortBox" Header="Port" Minimum="1025" Maximum="65535" SpinButtonPlacementMode="Inline" />
 

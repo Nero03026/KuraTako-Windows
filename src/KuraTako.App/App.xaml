@@ -8,6 +8,13 @@
       <ResourceDictionary.MergedDictionaries>
         <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
       </ResourceDictionary.MergedDictionaries>
+      <!-- Icon-only buttons: a bare FontIcon is shorter than a line of text, which left these buttons 27px tall
+           next to 32px text buttons and fields. Hold them to the same height so every row lines up. -->
+      <Style x:Key="IconButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="MinWidth" Value="38" />
+        <Setter Property="Padding" Value="11,0" />
+      </Style>
     </ResourceDictionary>
   </Application.Resources>
 </Application>

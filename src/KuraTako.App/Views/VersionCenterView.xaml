@@ -6,17 +6,17 @@
 
   <ScrollViewer>
     <StackPanel Padding="28,20,28,28" Spacing="16">
-      <Grid ColumnSpacing="12">
+      <Grid ColumnSpacing="12" RowSpacing="6">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <StackPanel Spacing="4">
-          <TextBlock Text="版本中心" Style="{StaticResource TitleTextBlockStyle}" />
-          <TextBlock Text="本機偵測到的資料庫執行檔。同一個版本可供多個實例共用；仍被實例使用的版本無法移除。"
-                     TextWrapping="Wrap" Opacity="0.75" />
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="版本中心" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <ProgressRing x:Name="ScanRing" Width="20" Height="20" />
           <Button Click="OnRescan" AutomationProperties.Name="重新掃描">
             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -24,16 +24,60 @@
               <TextBlock Text="重新掃描" />
             </StackPanel>
           </Button>
-          <Button Style="{StaticResource AccentButtonStyle}" Click="OnAddFolder" AutomationProperties.Name="新增資料夾">
+          <Button Click="OnAddFolder" AutomationProperties.Name="新增資料夾">
             <StackPanel Orientation="Horizontal" Spacing="8">
               <FontIcon Glyph="&#xE8F4;" FontSize="14" />
               <TextBlock Text="新增資料夾…" />
             </StackPanel>
           </Button>
         </StackPanel>
+        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Opacity="0.75"
+                   Text="本機的資料庫執行檔，可供多個實例共用；仍有實例使用的版本無法移除。" />
       </Grid>
 
       <InfoBar x:Name="ScoopInfo" IsClosable="False" IsOpen="True" />
+
+      <!-- The latest Scoop install started from the app. -->
+      <Border x:Name="JobCard" Visibility="Collapsed" Padding="16" CornerRadius="8" BorderThickness="1"
+              Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+              BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+        <StackPanel Spacing="10">
+          <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid Width="20" Height="20" VerticalAlignment="Top" Margin="0,2,0,0">
+              <ProgressRing x:Name="JobRing" Width="20" Height="20" IsActive="False" />
+              <FontIcon x:Name="JobIcon" FontSize="18" Visibility="Collapsed" />
+            </Grid>
+            <StackPanel Grid.Column="1" Spacing="2">
+              <TextBlock x:Name="JobTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
+              <TextBlock x:Name="JobStatus" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.75"
+                         TextWrapping="Wrap" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
+            </StackPanel>
+            <Button x:Name="JobButton" Grid.Column="2" VerticalAlignment="Top" Click="OnJobButton" />
+          </Grid>
+          <ProgressBar x:Name="JobProgress" IsIndeterminate="True" />
+          <Expander x:Name="JobLogExpander" Header="安裝過程" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Expanding="OnJobLogExpanding">
+            <ListView x:Name="JobLog" MaxHeight="260" SelectionMode="None" IsItemClickEnabled="False">
+              <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                  <Setter Property="MinHeight" Value="0" />
+                  <Setter Property="Padding" Value="4,1" />
+                </Style>
+              </ListView.ItemContainerStyle>
+              <ListView.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <TextBlock Text="{x:Bind}" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                </DataTemplate>
+              </ListView.ItemTemplate>
+            </ListView>
+          </Expander>
+        </StackPanel>
+      </Border>
 
       <StackPanel x:Name="EngineList" Spacing="12" />
     </StackPanel>
