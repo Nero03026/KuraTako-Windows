@@ -93,15 +93,16 @@
 
 ## 6. 發佈
 
-- unpackaged、self-contained（隨附 .NET 與 Windows App SDK）✅。`dotnet publish` 的輸出資料夾也能直接解壓縮使用。
-- 安裝程式 ✅：Inno Setup 7（`installer/KuraTako.iss`），編譯器來自 NuGet 套件 `Tools.InnoSetup`，建置機器不需要另外安裝。`dotnet build installer -c Release -p:Platform=x64`（或 `ARM64`）會先發佈 App，再產出 `artifacts\installer\KuraTako-<版本>-win-<x64|arm64>-setup.exe`；CI 每次建置都會上傳兩個安裝程式。
+- unpackaged、self-contained（隨附 .NET 與 Windows App SDK）✅。只以安裝程式發佈，不提供免安裝版。
+- 安裝程式 ✅：Inno Setup 7（`installer/KuraTako.iss`），編譯器來自 NuGet 套件 `Tools.InnoSetup`，建置機器不需要另外安裝。`dotnet build installer -c Release -p:Platform=x64`（或 `ARM64`）會先發佈 App，再產出 `artifacts\installer\KuraTako-<版本>-win-<x64|arm64>-setup.exe`。
   - 選擇 Inno Setup 而不是 MSI／MSIX：WiX 7 需要先接受 OSMF EULA 才能建置；MSIX 需要簽章憑證，而且 App 刻意設計為免封裝（沒有 package identity）。Inno Setup 可免費使用，原生支援每位使用者各自安裝、繁體中文精靈，以及跟隨系統深淺色。
   - 每位使用者各自安裝（`PrivilegesRequired=lowest`）：裝到 `%LOCALAPPDATA%\Programs\KuraTako`，建立開始功能表捷徑與 HKCU 的解除安裝項目；不需要系統管理員權限，不寫 HKLM。
   - x64 使用 64 位元安裝程式。Inno Setup 沒有原生 ARM64 安裝程式，ARM64 版改用 32 位元（x86）安裝程式，並限定只能在 ARM64 Windows 上安裝原生 ARM64 的 App。
   - 升級：安裝程式透過 Restart Manager 關閉執行中的 KuraTako。App 走一般的關閉流程，依設定優雅停止資料庫；完成頁可重新開啟 App。
   - 解除安裝：解除安裝程式不支援 Restart Manager，因此 App 執行期間持有具名 Mutex `KuraTako.Running`；偵測到它時會請使用者先結束 App（重試／取消）。靜默解除安裝無法詢問，會直接中止，不留下移除一半的檔案。資料目錄一律保留，完成訊息會告知位置。
   - `AppId` 固定，不可更改，否則升級會變成另一個獨立的安裝。
-- GitHub Release ✅：推送 `v*` tag 時，`.github/workflows/release.yml` 從該 tag 執行測試、建置兩個安裝程式與兩個免安裝 ZIP，連同 `SHA256SUMS.txt` 發佈為最新的 Release。發佈說明取自 CHANGELOG 對應版本的段落；tag 與 `Directory.Build.props` 的 `<Version>` 不一致時中止。
+- 不使用 GitHub Actions：私人 repo 的 Windows runner 以 2 倍計算分鐘數，因此測試、App 建置與發版都在本機執行。
+- GitHub Release ✅：`installer/Publish-Release.ps1` 在本機執行測試、建置兩個安裝程式，連同 `SHA256SUMS.txt` 以 `gh release create` 發佈為最新的 Release，tag `v<Version>` 由 GitHub 建在目前的提交上。執行前要求在乾淨且與 `origin/main` 一致的 `main` 上、tag 尚未存在；`-DryRun` 只建置，不發佈。發佈說明由 `installer/release-notes-header.md`（下載說明）加上 CHANGELOG 對應版本的段落組成。
 - 程式碼簽章 🔲：未簽章的安裝程式與執行檔會觸發 SmartScreen 警告，正式發佈前需評估 Azure Trusted Signing 或程式碼簽章憑證。
 
 ## 7. 開發與疑難排解 ✅
