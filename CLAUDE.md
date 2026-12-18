@@ -16,10 +16,11 @@ dotnet test --project tests/KuraTako.Core.Tests --filter-method "*RejectsUnsafeV
 dotnet build src/KuraTako.App -p:Platform=x64 -r win-x64            # Windows only
 dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64    # Windows only
 dotnet build installer -c Release -p:Platform=x64                    # Windows only: publishes the App, then builds artifacts/installer/*-setup.exe
+powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1 -DryRun   # Windows only: release build into artifacts/release, publishes nothing
 ```
 
 - Tests run on Microsoft.Testing.Platform (opted in via `global.json`), so use `dotnet test --project …`, not the old VSTest syntax.
-- `KuraTako.App` cannot build on macOS/Linux: the WinUI XAML compiler is Windows-only, so `dotnet build` of the whole `.slnx` fails off Windows. Build `KuraTako.Core` and the tests individually there; CI (`.github/workflows/ci.yml`, `windows-latest`) is the check for the App project.
+- `KuraTako.App` cannot build on macOS/Linux: the WinUI XAML compiler is Windows-only, so `dotnet build` of the whole `.slnx` fails off Windows. Build `KuraTako.Core` and the tests individually there. There is no CI (no GitHub Actions, by the owner's choice), so build the App on Windows before merging.
 - The App needs an explicit `Platform` (`x64`/`ARM64`) and matching `-r win-x64`/`win-arm64`.
 - Set `KURATAKO_HOME` to a scratch folder when running the App during development, so settings and instances stay out of the real `%LOCALAPPDATA%\KuraTako`.
 - `TreatWarningsAsErrors` is on for every project (`Directory.Build.props`). Package versions are pinned centrally in `Directory.Packages.props`; `PackageReference` items carry no `Version`.
@@ -38,3 +39,4 @@ dotnet build installer -c Release -p:Platform=x64                    # Windows o
 
 - Zero-admin and loopback-only are hard rules: no Windows services, no HKLM writes, configs bind `127.0.0.1`.
 - Conventional Commits (`feat:`, `fix:`, `docs:` …); messages may be in Chinese. Keep `CHANGELOG.md` `[Unreleased]` updated.
+- Releasing: set `<Version>` in `Directory.Build.props`, move the `[Unreleased]` entries under `## [x.y.z] - <date>` (and update the link references at the end of `CHANGELOG.md`), merge, then on an up-to-date clean `main` run `installer/Publish-Release.ps1` (`-DryRun` builds only). It creates the GitHub Release and its tag `v<Version>` with `gh`; don't add GitHub Actions workflows.
