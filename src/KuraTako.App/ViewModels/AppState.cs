@@ -36,7 +36,12 @@ public sealed class AppState : ObservableObject
         {
             if (Find(id) is not { } vm) return;
             vm.MarkStopped();
-            if (code != 0) { vm.Status = InstanceStatus.Error; vm.LastError = $"服務行程異常結束（exit code {code}），請查看日誌。"; }
+            if (code != 0)
+            {
+                vm.Status = InstanceStatus.Error;
+                vm.LastError = $"服務行程異常結束（exit code {code}），請查看日誌。";
+                Notify($"{vm.Name}：{vm.LastError}", isError: true);
+            }
             OnPropertyChanged(nameof(RunningCount));
         });
 
@@ -127,6 +132,19 @@ public sealed class AppState : ObservableObject
     public Task StartAllAsync() => Task.WhenAll(Instances.Where(i => i.CanStart).ToList().Select(StartAsync));
     public Task StopAllAsync() => Task.WhenAll(Instances.Where(i => i.IsActive).ToList().Select(StopAsync));
 
+    /// <summary>
+    /// For logoff and shutdown, where Windows may end the process as soon as the UI thread returns: stops every
+    /// database on the thread pool and blocks until they are down or <paramref name="limit"/> has passed.
+    /// </summary>
+    public void StopAllBlocking(TimeSpan limit)
+    {
+        var active = Instances.Where(i => i.IsActive).Select(i => i.Instance).ToList();
+        if (active.Count == 0) return;
+        var stops = Task.Run(() => Task.WhenAll(active.Select(i => Processes.StopAsync(i, Paths.InstanceLayout(i.Id)))));
+        try { stops.Wait(limit); }
+        catch (AggregateException) { }
+    }
+
     public async Task TestConnectionAsync(InstanceViewModel vm)
     {
         if (vm.IsTestingConnection) return;
@@ -181,6 +199,40 @@ public sealed class AppState : ObservableObject
         OnPropertyChanged(nameof(RunningCount));
     }
 
+    public BinaryRemoval? RemovalFor(InstalledBinary binary) => BinaryRemoval.For(binary, ScoopInstallRoot, Paths);
+    public List<InstanceViewModel> InstancesUsing(BinaryRemoval removal) => Instances.Where(i => removal.IsUsedBy(i.Instance)).ToList();
+
+    /// <summary>Removes an installed version as <see cref="RemovalFor"/> describes; the caller has confirmed.</summary>
+    public async Task RemoveBinaryAsync(InstalledBinary binary)
+    {
+        if (RemovalFor(binary) is not { } removal) return;
+        var label = $"{binary.Engine.DisplayName()} {binary.Version}";
+        if (InstancesUsing(removal) is { Count: > 0 } users)
+        {
+            Notify($"仍有實例使用 {label}（{string.Join("、", users.Select(u => u.Name))}），請先刪除這些實例。", isError: true);
+            return;
+        }
+        switch (removal.Kind)
+        {
+            case BinaryRemovalKind.ForgetFolder:
+                SaveSettings(Settings with { CustomBinaryDirectories = Settings.CustomBinaryDirectories.Where(d => !string.Equals(d, binary.RootDirectory, StringComparison.OrdinalIgnoreCase)).ToList() });
+                await RescanBinariesAsync();
+                break;
+            case BinaryRemovalKind.DeleteFolder:
+                try { await Task.Run(() => Directory.Delete(removal.Directory, recursive: true)); Notify($"已刪除 {label}。"); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Notify($"無法完整刪除 {label}：{e.Message}", isError: true); }
+                await RescanBinariesAsync();
+                break;
+            case BinaryRemovalKind.ScoopUninstall:
+                var root = removal.ScoopRoot!;
+                var package = removal.Package!;
+                await StartScoopJob(new ScoopJob(package, "移除"),
+                    [(ScoopCli.UninstallPackage(root, package, ScoopCli.PowerShellPath()), () => !Directory.Exists(removal.Directory))],
+                    $"已從 Scoop 移除 {package}。");
+                break;
+        }
+    }
+
     public int ReferenceCount(InstalledBinary binary) => Instances.Count(i =>
         i.Engine == binary.Engine &&
         (string.Equals(i.Instance.ServerBinaryPath, binary.ServerBinaryPath, StringComparison.OrdinalIgnoreCase) ||
@@ -222,51 +274,49 @@ public sealed class AppState : ObservableObject
         return found;
     }
 
-    public async Task RemoveCustomDirectoryAsync(InstalledBinary binary)
+    public Task InstallScoopAsync()
     {
-        if (ReferenceCount(binary) > 0) { Notify($"仍有實例正在使用 {binary.Engine.DisplayName()} {binary.Version}，請先刪除這些實例。", isError: true); return; }
-        SaveSettings(Settings with { CustomBinaryDirectories = Settings.CustomBinaryDirectories.Where(d => !string.Equals(d, binary.RootDirectory, StringComparison.OrdinalIgnoreCase)).ToList() });
-        await RescanBinariesAsync();
+        var root = ScoopInstallRoot;
+        return StartScoopJob(new ScoopJob("Scoop", "安裝"), [(ScoopCli.InstallScoop(root, ScoopCli.PowerShellPath()), () => ScoopCli.IsInstalled(root))],
+            "現在可以在版本中心一鍵安裝各個資料庫版本。");
     }
 
-    public Task InstallScoopAsync() => StartScoopJob("Scoop", installScoop: true, package: null);
-    public Task InstallScoopPackageAsync(ScoopPackage package) => StartScoopJob(package.DisplayName, installScoop: !IsScoopInstalled, package);
-    public Task CancelScoopJobAsync() { ScoopJob?.Cancel(); return _scoopTask; }
-
-    private Task StartScoopJob(string title, bool installScoop, ScoopPackage? package)
-    {
-        if (IsScoopBusy) { Notify("另一項 Scoop 安裝正在進行，請等它完成後再試。", isError: true); return _scoopTask; }
-        var job = new ScoopJob(title);
-        ScoopJob = job;
-        OnPropertyChanged(nameof(IsScoopBusy));
-        if (!Settings.AutoScanScoop) SaveSettings(Settings with { AutoScanScoop = true });
-        return _scoopTask = RunScoopJobAsync(job, installScoop, package);
-    }
-
-    private async Task RunScoopJobAsync(ScoopJob job, bool installScoop, ScoopPackage? package)
+    public Task InstallScoopPackageAsync(ScoopPackage package)
     {
         var root = ScoopInstallRoot;
         var ps = ScoopCli.PowerShellPath();
-        List<(CommandSpec Command, Func<bool> Done)> steps = [];
-        if (installScoop) steps.Add((ScoopCli.InstallScoop(root, ps), () => ScoopCli.IsInstalled(root)));
-        if (package is not null) steps.Add((ScoopCli.InstallPackage(root, package, ps), () => ScoopCli.IsInstalled(root, package)));
+        List<(CommandSpec, Func<bool>)> steps = [];
+        if (!IsScoopInstalled) steps.Add((ScoopCli.InstallScoop(root, ps), () => ScoopCli.IsInstalled(root)));
+        steps.Add((ScoopCli.InstallPackage(root, package, ps), () => ScoopCli.IsInstalled(root, package)));
+        return StartScoopJob(new ScoopJob(package.DisplayName, "安裝"), steps, package.Name == "mongosh"
+            ? "MongoDB 實例的「開啟 CLI」現在可以使用了。"
+            : $"已加入 {package.Engine.DisplayName()} 的版本清單，可以建立實例了。");
+    }
 
+    public Task CancelScoopJobAsync() { ScoopJob?.Cancel(); return _scoopTask; }
+
+    private Task StartScoopJob(ScoopJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded)
+    {
+        if (IsScoopBusy) { Notify("另一項 Scoop 作業正在進行，請等它完成後再試。", isError: true); return _scoopTask; }
+        ScoopJob = job;
+        OnPropertyChanged(nameof(IsScoopBusy));
+        if (!Settings.AutoScanScoop) SaveSettings(Settings with { AutoScanScoop = true });
+        return _scoopTask = RunScoopJobAsync(job, steps, succeeded);
+    }
+
+    private async Task RunScoopJobAsync(ScoopJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded)
+    {
         try
         {
             foreach (var (cmd, done) in steps)
             {
                 var res = await Task.Run(() => ProcessRunner.RunAsync(cmd, ScoopCli.Timeout, job.CancellationToken, line => OnUi(() => job.Append(line))));
-                if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"安裝逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
+                if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"{job.Verb}逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
                 if (!res.Succeeded || !done()) { job.Finish(ScoopJobState.Failed, ScoopCli.DescribeFailure(res.Output)); return; }
             }
-            job.Finish(ScoopJobState.Succeeded, package switch
-            {
-                null => "現在可以在版本中心一鍵安裝各個資料庫版本。",
-                { Name: "mongosh" } => "MongoDB 實例的「開啟 CLI」現在可以使用了。",
-                _ => $"已加入 {package.Engine.DisplayName()} 的版本清單，可以建立實例了。",
-            });
+            job.Finish(ScoopJobState.Succeeded, succeeded);
         }
-        catch (OperationCanceledException) { job.Finish(ScoopJobState.Canceled, "已取消安裝。下次安裝時，Scoop 會自動清除未完成的部分。"); }
+        catch (OperationCanceledException) { job.Finish(ScoopJobState.Canceled, $"已取消{job.Verb}。下次{job.Verb}時，Scoop 會自動處理未完成的部分。"); }
         catch (System.ComponentModel.Win32Exception e) { job.Finish(ScoopJobState.Failed, $"無法啟動 Windows PowerShell：{e.Message}"); }
         finally
         {
@@ -289,7 +339,7 @@ public sealed class AppState : ObservableObject
     {
         var running = Instances.Where(i => i.Status == InstanceStatus.Running && i.Pid is not null).Select(i => (i.Id, Pid: i.Pid!.Value)).ToList();
         if (running.Count == 0) return;
-        var memory = await Task.Run(() => running.Select(r => (r.Id, Bytes: WorkingSet(r.Pid))).ToList());
+        var memory = await Task.Run(() => { Processes.PollExits(); return running.Select(r => (r.Id, Bytes: WorkingSet(r.Pid))).ToList(); });
         foreach (var (id, bytes) in memory)
             if (Find(id) is { Status: InstanceStatus.Running } vm) { vm.MemoryBytes = bytes; vm.Tick(); }
     }

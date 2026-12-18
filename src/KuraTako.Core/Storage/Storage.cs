@@ -118,6 +118,22 @@ namespace KuraTako.Core.Storage
             var dot = span.IndexOf('.');
             return !Reserved.Contains((dot >= 0 ? span[..dot] : span).TrimEnd());
         }
+
+        /// <summary>Whether <paramref name="path"/> is <paramref name="directory"/> or lies inside it (compared as full paths).</summary>
+        public static bool IsWithin(string? path, string? directory)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(directory)) return false;
+            try
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+                if (full.Equals(dir, PathComparison)) return true;
+                // A root such as C:\ keeps its separator after trimming; anything else needs one right after the prefix.
+                return full.Length > dir.Length && full.StartsWith(dir, PathComparison) &&
+                       (Path.EndsInDirectorySeparator(dir) || full[dir.Length] == Path.DirectorySeparatorChar);
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        }
     }
 
     public sealed class InstanceRepository(StoragePaths paths)

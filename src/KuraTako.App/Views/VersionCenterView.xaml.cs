@@ -132,14 +132,60 @@ public sealed partial class VersionCenterView : UserControl
         var create = new Button { Content = "建立實例" };
         create.Click += async (_, _) => await _window.ShowCreateInstanceDialogAsync(binary.Engine);
         var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, create, Ui.IconButton("\uE838", "開啟資料夾", (_, _) => Shell.OpenFolder(binary.RootDirectory)));
-        if (binary.Source == BinarySource.Custom)
+        if (_state.RemovalFor(binary) is { } removal)
         {
-            var remove = Ui.IconButton("\uE711", "從清單移除", async (_, _) => await _state.RemoveCustomDirectoryAsync(binary));
-            remove.IsEnabled = refs == 0;
-            ToolTipService.SetToolTip(remove, refs == 0 ? "從清單移除（不會刪除檔案）" : "仍有實例使用此版本，無法移除");
+            var (glyph, label) = removal.Kind switch
+            {
+                BinaryRemovalKind.ForgetFolder => ("\uE711", "從清單移除（不會刪除檔案）"),
+                BinaryRemovalKind.ScoopUninstall => ("\uE74D", $"以 Scoop 移除 {removal.Package}"),
+                _ => ("\uE74D", "刪除這個版本"),
+            };
+            // Kept enabled while instances use it: a disabled button shows no tooltip, so the dialog says why instead.
+            var remove = Ui.IconButton(glyph, label, async (_, _) => await ConfirmRemoveAsync(binary, removal));
+            remove.IsEnabled = removal.Kind != BinaryRemovalKind.ScoopUninstall || !_state.IsScoopBusy;
             actions.Children.Add(remove);
         }
         return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
+    }
+
+    private async Task ConfirmRemoveAsync(InstalledBinary binary, BinaryRemoval removal)
+    {
+        var label = $"{binary.Engine.DisplayName()} {binary.Version}";
+        var users = _state.InstancesUsing(removal);
+        if (users.Count > 0)
+        {
+            await Dialogs.ShowAsync(new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = $"無法移除 {label}", CloseButtonText = "確定", DefaultButton = ContentDialogButton.Close,
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = $"下列實例仍在使用{(removal.Kind == BinaryRemovalKind.ScoopUninstall ? $" Scoop 套件「{removal.Package}」" : "這個版本")}：\n" +
+                           string.Concat(users.Select(u => $"\n•  {u.Name}（{u.Subtitle}）")) +
+                           "\n\n請先刪除這些實例，再移除這個版本。",
+                },
+            });
+            return;
+        }
+        if (removal.Kind == BinaryRemovalKind.ForgetFolder) { await _state.RemoveBinaryAsync(binary); return; }
+
+        string message;
+        if (removal.Kind == BinaryRemovalKind.ScoopUninstall)
+        {
+            var versions = removal.ScoopVersions();
+            message = $"會以 Scoop 移除套件「{removal.Package}」" +
+                      (versions.Count > 1 ? $"，包括已安裝的 {versions.Count} 個版本（{string.Join("、", versions)}）" : string.Empty) +
+                      $"。\n\n位置：{removal.Directory}";
+        }
+        else message = $"會刪除這個資料夾：\n{removal.Directory}";
+        message += "\n\n實例的資料存放在 KuraTako 的資料目錄，不受影響。";
+
+        var answer = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = $"移除 {label}？", PrimaryButtonText = "移除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+        });
+        if (answer == ContentDialogResult.Primary) await _state.RemoveBinaryAsync(binary);
     }
 
     private void AttachJob()
@@ -179,6 +225,7 @@ public sealed partial class VersionCenterView : UserControl
         if (job is null) return;
 
         JobTitle.Text = job.Title;
+        JobLogExpander.Header = $"{job.Verb}過程";
         JobStatus.Text = job.Status;
         JobStatus.MaxLines = job.IsRunning ? 1 : 3;
         JobRing.IsActive = job.IsRunning;

@@ -53,6 +53,8 @@ public class ModelSerializationTests
         var settings = KuraTakoJson.Deserialize<AppSettings>("{}")!;
         Assert.Equal(QuitBehavior.StopAll, settings.QuitBehavior);
         Assert.True(settings.AutoScanScoop);
+        Assert.True(settings.CloseToTray);
+        Assert.False(settings.TrayHintShown);
         Assert.Equal("wt.exe", settings.PreferredTerminal);
     }
 

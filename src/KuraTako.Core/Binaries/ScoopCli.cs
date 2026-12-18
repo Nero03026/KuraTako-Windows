@@ -1,7 +1,9 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using KuraTako.Core.Engines;
 using KuraTako.Core.Processes;
+using KuraTako.Core.Storage;
 
 namespace KuraTako.Core.Binaries;
 
@@ -20,7 +22,8 @@ public static class ScoopCli
     public static string UserRoot(string? scoopVar, string profile) => string.IsNullOrWhiteSpace(scoopVar) ? Path.Combine(profile, "scoop") : scoopVar.Trim();
     public static string ScriptPath(string root) => Path.Combine(root, "apps", "scoop", "current", "bin", "scoop.ps1");
     public static bool IsInstalled(string root) => File.Exists(ScriptPath(root));
-    public static bool IsInstalled(string root, ScoopPackage package) => ManifestPath(Path.Combine(root, "apps", package.Name, "current")) is not null;
+    public static bool IsInstalled(string root, ScoopPackage package) => IsInstalled(root, package.Name);
+    public static bool IsInstalled(string root, string package) => ManifestPath(Path.Combine(root, "apps", package, "current")) is not null;
 
     /// <summary>
     /// The manifest Scoop saves into an app's version folder as the last step of an install (scoop-manifest.json;
@@ -81,6 +84,34 @@ public static class ScoopCli
             exit $LASTEXITCODE
             """);
     }
+
+    /// <summary>
+    /// <c>scoop uninstall</c> of one package: every installed version of it, its shims and PATH entries. Data the
+    /// manifest persists (<c>persist\&lt;package&gt;</c>) stays, as without <c>--purge</c> in a terminal.
+    /// </summary>
+    public static CommandSpec UninstallPackage(string root, string package, string powerShell)
+    {
+        if (!IsPackageName(package)) throw new ArgumentException($"Not a Scoop package name: {package}", nameof(package));
+        return Script(root, powerShell, $$"""
+            {{Preamble}}
+            $ErrorActionPreference = 'Continue'
+            $scoop = {{Quote(ScriptPath(root))}}
+            Write-Output {{Step($"以 Scoop 移除 {package}…")}}
+            & $scoop uninstall {{Quote(package)}} *>&1 | Write-PlainLine
+            exit $LASTEXITCODE
+            """);
+    }
+
+    /// <summary>
+    /// Letters, digits, '.', '_' and '-', not starting with a punctuation mark (Scoop would read a leading '-' as an
+    /// option): what Scoop manifests are named. Package names here come from folder names under apps.
+    /// </summary>
+    public static bool IsPackageName([NotNullWhen(true)] string? name) =>
+        name is { Length: > 0 } && PathSafety.IsSafePathComponent(name) && char.IsAsciiLetterOrDigit(name[0]) &&
+        name.AsSpan().IndexOfAnyExcept(PackageNameChars) < 0;
+
+    private static readonly SearchValues<char> PackageNameChars =
+        SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
 
     public static string SummarizeFailure(string output)
     {
