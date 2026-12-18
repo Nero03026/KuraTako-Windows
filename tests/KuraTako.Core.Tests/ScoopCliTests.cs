@@ -171,6 +171,41 @@ public class ScoopCliTests
         Assert.Equal("下載中斷 中文", ScoopCli.SummarizeFailure(result.Output));
     }
 
+    [Fact]
+    public void UninstallRemovesOnlyTheQuotedPackage()
+    {
+        var script = ScoopCli.DecodeScript(ScoopCli.UninstallPackage("C:\\scoop", "postgresql16", "powershell.exe"));
+        Assert.Contains("& $scoop uninstall 'postgresql16' *>&1 | Write-PlainLine", script);
+        Assert.DoesNotContain("--purge", script);
+        Assert.DoesNotContain("uninstall scoop", script);
+
+        foreach (var bad in (string[])["-g", "..", "a\\b", "", "mariadb'; rm -r ~"])
+            Assert.Throws<ArgumentException>(() => ScoopCli.UninstallPackage("C:\\scoop", bad, "powershell.exe"));
+    }
+
+    [Fact]
+    public async Task UninstallScriptRunsAgainstAScoopRoot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell only exists on Windows.");
+        var root = FakeScoopRoot();
+        var current = Path.Combine(root, "apps", "mariadb", "current");
+        TestData.Touch(current, @"bin\mariadbd.exe");
+        File.WriteAllText(Path.Combine(current, "scoop-manifest.json"), "{}");
+        Assert.True(ScoopCli.IsInstalled(root, "mariadb"));
+
+        var ok = await ProcessRunner.RunAsync(ScoopCli.UninstallPackage(root, "mariadb", ScoopCli.PowerShellPath()), TimeSpan.FromMinutes(1),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(0, ok.ExitCode);
+        Assert.Contains("'mariadb' was uninstalled.", ok.Output);
+        Assert.False(ScoopCli.IsInstalled(root, "mariadb"));
+        Assert.False(Directory.Exists(Path.Combine(root, "apps", "mariadb")));
+
+        var busy = await ProcessRunner.RunAsync(ScoopCli.UninstallPackage(root, "busy", ScoopCli.PowerShellPath()), TimeSpan.FromMinutes(1),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(1, busy.ExitCode);
+        Assert.Equal("The following instances of \"busy\" are still running. Close them and try again.", ScoopCli.SummarizeFailure(busy.Output));
+    }
+
     /// <summary>A Scoop root whose scoop.ps1 records the call and creates what a real install (or a failing one) would.</summary>
     private static string FakeScoopRoot()
     {
@@ -196,6 +231,11 @@ public class ScoopCliTests
                     Set-Content -LiteralPath (Join-Path $current 'scoop-manifest.json') -Value '{ "version": "1.0" }'
                 }
                 'bucket' { New-Item -ItemType Directory -Force (Join-Path $root "buckets\$($args[2])") | Out-Null }
+                'uninstall' {
+                    if ($args[1] -eq 'busy') { Write-Host "ERROR The following instances of `"busy`" are still running. Close them and try again." -ForegroundColor DarkRed; exit 1 }
+                    Remove-Item -Recurse -Force (Join-Path $root "apps\$($args[1])")
+                    Write-Host "'$($args[1])' was uninstalled." -ForegroundColor DarkGreen
+                }
             }
             exit 0
             """;

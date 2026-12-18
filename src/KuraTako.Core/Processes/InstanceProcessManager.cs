@@ -29,6 +29,19 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
     public event Action<Guid, int>? ProcessExitedUnexpectedly;
 
     public bool IsActive(Guid id) { lock (_gate) return _processes.TryGetValue(id, out var t) && !HasExited(t.Process); }
+
+    /// <summary>
+    /// Reports processes that ended without a stop request (<see cref="ProcessExitedUnexpectedly"/>). Process.Exited
+    /// alone can come late: a killed Redis for Windows sets its exit code at once but takes over a minute to finish
+    /// ending (its heap is a large mapped file), and only then is its handle signaled. Asking HasExited, which reads the
+    /// exit code, raises Exited right away; call this periodically.
+    /// </summary>
+    public void PollExits()
+    {
+        List<Process> tracked;
+        lock (_gate) tracked = _processes.Values.Select(t => t.Process).ToList();
+        foreach (var process in tracked) HasExited(process);
+    }
     public int? ProcessId(Guid id) { lock (_gate) return _processes.TryGetValue(id, out var t) && !HasExited(t.Process) ? t.Process.Id : null; }
 
     public async Task<int> StartAsync(DatabaseInstance instance, InstanceDirectoryLayout layout, CancellationToken cancellationToken = default)

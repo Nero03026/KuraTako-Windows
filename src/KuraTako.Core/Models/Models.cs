@@ -146,6 +146,10 @@ public sealed record AppSettings
     public QuitBehavior QuitBehavior { get; init; } = QuitBehavior.StopAll;
     public bool AutoScanScoop { get; init; } = true;
     public bool PromptInstallScoop { get; init; } = true;
+    /// <summary>Closing the main window hides it to the notification area; the databases and the app keep running.</summary>
+    public bool CloseToTray { get; init; } = true;
+    /// <summary>Whether the one-time notice that KuraTako is still running in the notification area was shown.</summary>
+    public bool TrayHintShown { get; init; }
     public IReadOnlyList<string> CustomBinaryDirectories { get; init; } = [];
 }
 
