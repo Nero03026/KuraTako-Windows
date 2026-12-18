@@ -19,6 +19,7 @@ public sealed class AppState : ObservableObject
     private readonly DispatcherQueueTimer _monitor;
     private HashSet<string> _installedScoopPackages = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _unfinishedScoopPackages = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _removableScoopPackages = new(StringComparer.OrdinalIgnoreCase);
     private Task _scoopTask = Task.CompletedTask;
 
     public AppState(DispatcherQueue dispatcher)
@@ -203,16 +204,17 @@ public sealed class AppState : ObservableObject
     }
 
     public BinaryRemoval? RemovalFor(InstalledBinary binary) => BinaryRemoval.For(binary, ScoopInstallRoot, Paths);
+    /// <summary>Removing the package from the user's Scoop, installed or <see cref="IsScoopPackageUnfinished">unfinished</see>.</summary>
     public BinaryRemoval? RemovalFor(ScoopPackage package) =>
-        IsScoopPackageUnfinished(package) ? BinaryRemoval.ForUnfinishedScoopPackage(package.Name, ScoopInstallRoot) : null;
+        _removableScoopPackages.Contains(package.Name) ? BinaryRemoval.ForScoopPackage(package.Name, ScoopInstallRoot) : null;
     public List<InstanceViewModel> InstancesUsing(BinaryRemoval removal) => Instances.Where(i => removal.IsUsedBy(i.Instance)).ToList();
 
     /// <summary>Removes an installed version as <see cref="RemovalFor(InstalledBinary)"/> describes; the caller has confirmed.</summary>
     public Task RemoveBinaryAsync(InstalledBinary binary) =>
         RemovalFor(binary) is { } removal ? RemoveAsync(removal, $"{binary.Engine.DisplayName()} {binary.Version}") : Task.CompletedTask;
 
-    /// <summary>Removes what a failed install of the package left behind (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
-    public Task RemoveUnfinishedAsync(ScoopPackage package) =>
+    /// <summary>Removes the package from the user's Scoop (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
+    public Task RemoveScoopPackageAsync(ScoopPackage package) =>
         RemovalFor(package) is { } removal ? RemoveAsync(removal, package.DisplayName) : Task.CompletedTask;
 
     private async Task RemoveAsync(BinaryRemoval removal, string label)
@@ -256,7 +258,7 @@ public sealed class AppState : ObservableObject
         {
             var settings = Settings;
             var userRoot = ScoopInstallRoot;
-            var (roots, found, installedPkgs, unfinishedPkgs) = await Task.Run(async () =>
+            var (roots, found, installedPkgs, unfinishedPkgs, removablePkgs) = await Task.Run(async () =>
             {
                 var allRoots = BinaryScanner.DefaultScoopRoots();
                 var scanRoots = settings.AutoScanScoop ? allRoots : [];
@@ -268,11 +270,15 @@ public sealed class AppState : ObservableObject
                 var unfinished = new HashSet<string>(
                     ScoopCatalog.All.Where(p => !pkgs.Contains(p.Name) && ScoopCli.IsUnfinished(userRoot, p.Name)).Select(p => p.Name),
                     StringComparer.OrdinalIgnoreCase);
-                return (scanRoots, binaries, pkgs, unfinished);
+                var removable = new HashSet<string>(
+                    ScoopCatalog.All.Where(p => unfinished.Contains(p.Name) || ScoopCli.IsInstalled(userRoot, p.Name)).Select(p => p.Name),
+                    StringComparer.OrdinalIgnoreCase);
+                return (scanRoots, binaries, pkgs, unfinished, removable);
             });
             ScoopRoots = roots;
             _installedScoopPackages = installedPkgs;
             _unfinishedScoopPackages = unfinishedPkgs;
+            _removableScoopPackages = removablePkgs;
             Binaries.ReplaceAll(found);
             OnPropertyChanged(nameof(ScoopRoots));
         }
@@ -326,9 +332,16 @@ public sealed class AppState : ObservableObject
         {
             foreach (var (cmd, done) in steps)
             {
-                var res = await Task.Run(() => ProcessRunner.RunAsync(cmd, ScoopCli.Timeout, job.CancellationToken, line => OnUi(() => job.Append(line))));
-                if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"{job.Verb}逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
-                if (!res.Succeeded || !done()) { job.Finish(ScoopJobState.Failed, ScoopCli.DescribeFailure(res.Output)); return; }
+                for (var retries = 0; ; retries++)
+                {
+                    var res = await Task.Run(() => ProcessRunner.RunAsync(cmd, ScoopCli.Timeout, job.CancellationToken, line => OnUi(() => job.Append(line))));
+                    if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"{job.Verb}逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
+                    if (res.Succeeded && done()) break;
+                    // A shim failure right after extracting: the antivirus is usually still scanning the new files.
+                    if (ScoopCli.RetryDelay(res.Output, retries) is not { } delay) { job.Finish(ScoopJobState.Failed, ScoopCli.DescribeFailure(res.Output)); return; }
+                    job.Append($"{ScoopCli.StepPrefix}剛解壓縮的檔案暫時無法讀取，通常是防毒軟體還在掃描新檔案。{delay.TotalSeconds:0} 秒後自動重試（第 {retries + 1} 次，最多 {ScoopCli.ShimRetryDelays.Count} 次）…");
+                    await Task.Delay(delay, job.CancellationToken);
+                }
             }
             job.Finish(ScoopJobState.Succeeded, succeeded);
         }
