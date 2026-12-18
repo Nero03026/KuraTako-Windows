@@ -101,6 +101,7 @@
   - 升級：安裝程式透過 Restart Manager 關閉執行中的 KuraTako。App 走一般的關閉流程，依設定優雅停止資料庫；完成頁可重新開啟 App。
   - 解除安裝：解除安裝程式不支援 Restart Manager，因此 App 執行期間持有具名 Mutex `KuraTako.Running`；偵測到它時會請使用者先結束 App（重試／取消）。靜默解除安裝無法詢問，會直接中止，不留下移除一半的檔案。資料目錄一律保留，完成訊息會告知位置。
   - `AppId` 固定，不可更改，否則升級會變成另一個獨立的安裝。
+- GitHub Release ✅：推送 `v*` tag 時，`.github/workflows/release.yml` 從該 tag 執行測試、建置兩個安裝程式與兩個免安裝 ZIP，連同 `SHA256SUMS.txt` 發佈為最新的 Release。發佈說明取自 CHANGELOG 對應版本的段落；tag 與 `Directory.Build.props` 的 `<Version>` 不一致時中止。
 - 程式碼簽章 🔲：未簽章的安裝程式與執行檔會觸發 SmartScreen 警告，正式發佈前需評估 Azure Trusted Signing 或程式碼簽章憑證。
 
 ## 7. 開發與疑難排解 ✅

@@ -1,0 +1,89 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 publishes that version as the latest GitHub Release. Before tagging, set <Version>
+# in Directory.Build.props to match and move CHANGELOG.md's [Unreleased] entries under a [x.y.z] heading: the
+# release notes are taken from that section.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Check version
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ($env:TAG -ne "v$version") { throw "Tag $env:TAG does not match <Version>$version</Version> in Directory.Build.props." }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Test Core
+        run: dotnet test --project tests/KuraTako.Core.Tests -c Release
+
+      # Each installer build publishes the App for its platform to artifacts/publish/<rid> first.
+      - name: Build installer (x64)
+        run: dotnet build installer -c Release -p:Platform=x64
+
+      - name: Build installer (ARM64)
+        run: dotnet build installer -c Release -p:Platform=ARM64
+
+      - name: Package
+        run: |
+          $out = New-Item -ItemType Directory -Force artifacts/release
+          Copy-Item artifacts/installer/*.exe $out
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          foreach ($arch in 'x64', 'arm64') {
+            # One top-level folder in the zip, so extracting it does not spill files into the current folder.
+            # ZipFile rather than Compress-Archive, whose older versions write backslashes into entry names.
+            $name = "KuraTako-$env:VERSION-win-$arch"
+            $folder = Move-Item "artifacts/publish/win-$arch" "artifacts/$name" -PassThru
+            [IO.Compression.ZipFile]::CreateFromDirectory($folder.FullName, "$($out.FullName)/$name.zip", 'Optimal', $true)
+          }
+          # Collected before writing, so the list does not include SHA256SUMS.txt itself. Format of sha256sum -c.
+          $sums = Get-ChildItem $out -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" }
+          # LF line ends, so sha256sum -c on Linux / macOS reads the file names without a trailing CR.
+          Set-Content "$out/SHA256SUMS.txt" (($sums -join "`n") + "`n") -NoNewline
+
+      - name: Write release notes
+        run: |
+          $changelog = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $pattern = '(?ms)^## \[' + [regex]::Escape($env:VERSION) + '\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]:|\z)'
+          $section = [regex]::Match($changelog, $pattern)
+          if (-not $section.Success) { throw "CHANGELOG.md has no [$env:VERSION] section." }
+          # Single-quoted: Markdown backticks would be PowerShell escapes in a double-quoted string.
+          $header = @'
+          ## 下載
+
+          | 檔案 | 說明 |
+          | :--- | :--- |
+          | `KuraTako-{version}-win-x64-setup.exe` | 安裝程式，一般 Intel／AMD 電腦 |
+          | `KuraTako-{version}-win-arm64-setup.exe` | 安裝程式，ARM 電腦（例如 Snapdragon） |
+          | `KuraTako-{version}-win-x64.zip`、`KuraTako-{version}-win-arm64.zip` | 免安裝版，解壓縮後執行 `KuraTako.exe` |
+          | `SHA256SUMS.txt` | 各檔案的 SHA-256 雜湊值 |
+
+          - 需要 Windows 10 2004（19041）以上；不需要系統管理員權限，也不需要另外安裝 .NET。
+          - 安裝程式會裝到 `%LOCALAPPDATA%\Programs\KuraTako`。解除安裝不會刪除資料庫實例與設定（`%LOCALAPPDATA%\KuraTako`）。
+          - 安裝程式與執行檔尚未簽章：SmartScreen 若顯示「Windows 已保護您的電腦」，請按「其他資訊」→「仍要執行」。
+
+          ## 變更內容
+          '@
+          $notes = $header.Replace('{version}', $env:VERSION) + "`n`n" + $section.Groups[1].Value.Trim() + "`n"
+          Set-Content artifacts/release-notes.md $notes -Encoding utf8NoBOM
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:TAG (Get-ChildItem artifacts/release -File).FullName --verify-tag --latest --title "KuraTako for Windows $env:VERSION" --notes-file artifacts/release-notes.md
