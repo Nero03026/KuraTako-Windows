@@ -10,6 +10,34 @@ public enum BinarySource
     [JsonStringEnumMemberName("custom")] Custom,
 }
 
+public static class BinarySourceExtensions
+{
+    public static string BadgeTitle(this BinarySource source) => source switch
+    {
+        BinarySource.Scoop => "Scoop",
+        BinarySource.ManagedDownload => "KuraTako",
+        BinarySource.Custom => "自訂路徑",
+        _ => source.ToString(),
+    };
+}
+
+/// <summary>A server build found on this machine (Scoop, a managed download or a folder the user added).</summary>
+public sealed record InstalledBinary
+{
+    public required DatabaseEngineType Engine { get; init; }
+    public required string Version { get; init; }
+    public required BinarySource Source { get; init; }
+    public required string RootDirectory { get; init; }
+    public required string ServerBinaryPath { get; init; }
+    public string? ClientBinaryPath { get; init; }
+    /// <summary>Scoop app name (e.g. <c>postgresql16</c>) when <see cref="Source"/> is Scoop.</summary>
+    public string? PackageName { get; init; }
+
+    public string Id => $"{Engine.Metadata().Id}|{Source}|{RootDirectory}";
+    public SemanticVersion SemanticVersion => new(Version);
+    public string DisplayLabel => $"{Engine.DisplayName()} {Version}（{Source.BadgeTitle()}）";
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter<QuitBehavior>))]
 public enum QuitBehavior
 {
@@ -80,4 +108,8 @@ public sealed record AppSettings
     public string? PreferredDbClient { get; init; }
     public QuitBehavior QuitBehavior { get; init; } = QuitBehavior.StopAll;
     public bool AutoScanScoop { get; init; } = true;
+    /// <summary>At launch, offer to install Scoop when it is missing (until the user says not to ask again).</summary>
+    public bool PromptInstallScoop { get; init; } = true;
+    /// <summary>Folders the user added in the version center (e.g. an extracted official ZIP).</summary>
+    public IReadOnlyList<string> CustomBinaryDirectories { get; init; } = [];
 }
