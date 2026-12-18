@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="KuraTako.App.Views.CreateInstanceDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="新增資料庫實例"
+    PrimaryButtonText="建立"
+    CloseButtonText="取消"
+    DefaultButton="Primary"
+    PrimaryButtonClick="OnPrimaryButtonClick">
+
+  <ScrollViewer MaxHeight="560" Width="460">
+    <StackPanel Spacing="14" Padding="0,0,12,0">
+      <ComboBox x:Name="EngineCombo" Header="引擎" HorizontalAlignment="Stretch" SelectionChanged="OnEngineChanged" />
+      <ComboBox x:Name="VersionCombo" Header="版本（執行檔來源）" HorizontalAlignment="Stretch" SelectionChanged="OnVersionChanged" />
+      <InfoBar x:Name="NoBinaryInfo" Severity="Warning" IsClosable="False" IsOpen="False" Title="尚未偵測到此引擎的執行檔"
+               Message="請到「版本中心」新增已解壓縮的官方 ZIP 資料夾，或以 Scoop 安裝後重新掃描。" />
+      <TextBox x:Name="NameBox" Header="實例名稱" />
+      <NumberBox x:Name="PortBox" Header="Port" Minimum="1025" Maximum="65535" SpinButtonPlacementMode="Inline" />
+
+      <TextBox x:Name="UsernameBox" Header="超級使用者名稱" PlaceholderText="postgres" Visibility="Collapsed" />
+      <PasswordBox x:Name="PasswordBox" Header="密碼（requirepass，可留空）" Visibility="Collapsed" />
+      <ToggleSwitch x:Name="AofSwitch" Header="AOF 持久化" IsOn="True" Visibility="Collapsed" />
+      <ToggleSwitch x:Name="ReplicaSetSwitch" Header="單節點 Replica Set（rs0，Prisma / Mongoose 交易需要）" Visibility="Collapsed" />
+      <NumberBox x:Name="MemoryBox" Header="記憶體上限（MB）" Minimum="16" Maximum="65536" Value="128"
+                 SpinButtonPlacementMode="Inline" Visibility="Collapsed" />
+
+      <CheckBox x:Name="StartNowCheck" Content="建立後立即啟動" IsChecked="True" />
+      <CheckBox x:Name="AutoStartCheck" Content="開啟 KuraTako 時自動啟動" />
+      <InfoBar x:Name="ErrorInfo" Severity="Error" IsClosable="False" IsOpen="False" />
+    </StackPanel>
+  </ScrollViewer>
+</ContentDialog>

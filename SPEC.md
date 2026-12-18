@@ -10,47 +10,85 @@
 
 | 原則 | Windows 作法 |
 | :--- | :--- |
-| 零 Docker | 直接以 `Process` 啟動原生 `.exe`，不使用 WSL、Hyper-V 或容器 |
-| 免管理員權限 | `app.manifest` 固定 `asInvoker` ✅；資料只寫入 `%LOCALAPPDATA%` ✅；**不註冊 Windows 服務**（`sc create`、`mysqld --install`）、不寫 `HKLM`、不修改 `hosts` |
-| 僅限本機 | 所有設定檔綁定 `127.0.0.1`。這也能避免 Windows 防火牆在第一次啟動資料庫時跳出「允許存取」對話框 |
+| 零 Docker | 直接以 `Process` 啟動原生 `.exe`，不使用 WSL、Hyper-V 或容器 ✅ |
+| 免管理員權限 | `app.manifest` 固定 `asInvoker` ✅；資料只寫入 `%LOCALAPPDATA%` ✅；**不註冊 Windows 服務**（`sc create`、`mysqld --install`）、不寫 `HKLM`、不修改 `hosts` ✅ |
+| 僅限本機 | 所有設定檔綁定 `127.0.0.1` ✅。這也能避免 Windows 防火牆在第一次啟動資料庫時跳出「允許存取」對話框 |
 | 多版本共存 | 與 macOS 相同的 `instances\<GUID>\` 隔離結構 ✅ |
 
 ## 2. 執行檔來源
 
-1. **Scoop**（取代 Homebrew）🔲：安裝在 `%USERPROFILE%\scoop`（或 `SCOOP` 環境變數），不需管理員權限，與零權限原則一致。掃描 `apps\<app>\<version>\` 與 `apps\<app>\current\`。
+1. **Scoop**（取代 Homebrew）✅：掃描使用者安裝（`SCOOP` 環境變數，預設 `%USERPROFILE%\scoop`）與全域安裝（`SCOOP_GLOBAL`，預設 `%ProgramData%\scoop`）的 `apps\<app>\current`。
    - 不採用 winget / Chocolatey：多數資料庫套件是 MSI 安裝程式，需要管理員權限並會註冊系統服務。
-   - ❓ 各引擎對應的 Scoop bucket 與套件名稱需實際查證後建立目錄（對應 macOS 版的 `HomebrewFormulaCatalog`）。
-2. **遠端 manifest** 🔲：沿用 macOS 版 JSON 結構 ✅（`RemoteManifest` 可直接解析），Windows 使用獨立的 manifest URL，`arch` 為 `x64` / `arm64`，封裝格式為 `.zip`。`requiresRosetta` 欄位接受但忽略。
-3. **路徑安全** ✅：manifest 的 `version` 以 Windows 規則驗證為單一安全目錄名稱（拒絕 `..`、`\`、`/`、`:`（磁碟代號與 NTFS 替代資料流）、萬用字元、結尾的 `.` 或空白、`CON` / `NUL` / `COM1` 等保留裝置名稱）。
+   - `current` 是指向版本目錄的 junction。掃描時解析成實際的版本目錄（例如 `apps\postgresql\17.2`），實例記錄的是這個路徑：之後 `scoop update` 不會讓既有實例默默換成新的主要版本（PostgreSQL、MySQL 的資料檔跨主要版本不相容）。版本號取自該目錄的 `manifest.json`。
+   - 套件名稱比對：引擎基本名稱，或加上數字 / `-lts` / `-rc` 後綴（`mysql57`、`postgresql16`、`mysql-lts`）；`mysql-workbench`、`mongodb-compass` 等工具不會被誤認。
+   - 版本中心為每個引擎列出 Scoop 安裝指令（`ScoopCatalog`，對應 macOS 版的 `HomebrewFormulaCatalog`）。套件名稱已於 2026-12-18 查證：
+
+     | 引擎 | Main bucket | Versions bucket |
+     | :--- | :--- | :--- |
+     | MySQL | `mysql-lts`（推薦）、`mysql`（Innovation） | `mysql57`、`mysql56` |
+     | MariaDB | `mariadb` | `mariadb103` 等 |
+     | PostgreSQL | `postgresql` | `postgresql10` ～ `postgresql17` |
+     | MongoDB | `mongodb` | `mongodb34`、`mongodb36`、`mongodb-rc`；`mongosh` 在 Extras bucket |
+     | Redis | `redis`（redis-windows 社群原生編譯） | — |
+     | Memcached | `memcached`（社群原生編譯） | — |
+     | Valkey | 無 | — |
+
+   - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
+2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。仍被實例使用的版本不能移除。
+   - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。
+   - MySQL 與 MariaDB 都有 `mysqld.exe`：有可用的 `--version` 輸出時以是否含 `MariaDB` 判斷，否則看是否有 `mariadbd.exe` / `mariadb.exe` 或資料夾名稱。
+3. **遠端 manifest** 🔲：沿用 macOS 版 JSON 結構 ✅（`RemoteManifest` 可直接解析），Windows 使用獨立的 manifest URL，`arch` 為 `x64` / `arm64`，封裝格式為 `.zip`。`requiresRosetta` 欄位接受但忽略。已能掃描 `bin\<engine>\<version>\` ✅，下載與解壓縮尚未實作。
+4. **路徑安全** ✅：manifest 的 `version` 以 Windows 規則驗證為單一安全目錄名稱（拒絕 `..`、`\`、`/`、`:`（磁碟代號與 NTFS 替代資料流）、萬用字元、結尾的 `.` 或空白、`CON` / `NUL` / `COM1` 等保留裝置名稱）。
 
 ## 3. 引擎差異
 
-| 引擎 | Windows 原生支援 | 備註 |
+所有設定檔中的路徑一律寫成正斜線（`C:/Users/...`）：`my.ini`、`postgresql.conf`、`redis.conf` 與 YAML 的雙引號字串都會把 `\` 當成跳脫字元，而這些引擎在 Windows 上都接受正斜線。
+
+| 引擎 | 狀態 | Windows 作法 |
 | :--- | :--- | :--- |
-| MySQL | ✅ 官方 ZIP | 無 Unix Socket：只用 TCP，設定 `skip-name-resolve`；預設設定檔改名為 `my.ini` |
-| MariaDB | ✅ 官方 ZIP | 初始化工具為 `mariadb-install-db.exe`（Windows 版參數與 Unix 不同，需另外處理） |
-| PostgreSQL | ✅ EDB 官方 ZIP | `initdb` / `pg_ctl` 用法與 macOS 相同 |
-| MongoDB | ✅ 官方 ZIP | `mongosh` 為獨立下載 |
-| Redis | ❌ 無官方版 | ❓ 候選：Microsoft **Garnet**（原生 .NET、相容 RESP）、Memurai（商業授權）、社群移植版（停在 5.x） |
-| Valkey | ❌ 無官方版 | ❓ 同上 |
-| Memcached | ❌ 無官方版 | ❓ 社群編譯版本，或先不支援 |
+| MySQL | ✅ 已實機驗證（8.4） | 官方 ZIP 或 Scoop。`mysqld --initialize-insecure` 初始化；只用 TCP；設定檔為 `my.ini`；MySQL 8 以上設定 `mysqlx = 0`，避免多個實例搶 33060；驗證外掛依版本設定（5.7 與 8.0–8.3 `default-authentication-plugin`、8.4 `mysql_native_password = ON`、9.x 不設定，否則無法啟動）。**不使用 `skip-name-resolve`**：它會讓 `root@localhost` 無法從 `127.0.0.1` 以 TCP 登入 |
+| MariaDB | ✅ 已實機驗證（11.4） | 初始化工具為 `mariadb-install-db.exe --datadir --port`：Windows 版不接受 `--no-defaults` / `--basedir`，而且要求資料目錄不存在 |
+| PostgreSQL | ✅ 已實機驗證（17.12） | `initdb --encoding=UTF8 --no-locale --auth=trust`（Windows 沒有 `en_US.UTF-8` 這個 locale 名稱）。KuraTako 產生的 `postgresql.conf` 先 `include_if_exists` initdb 的設定（保留時區等值）再覆寫 `listen_addresses`、`port`，並設 `unix_socket_directories = ''`；`pg_hba.conf` 只允許 loopback。EDB ZIP 必須完整解壓 `share`（含 `timezonesets`），否則 initdb 會失敗 |
+| MongoDB | ✅ 已實機驗證（9.0.9） | 官方 ZIP 自 6.0 起不含 `mongosh`：依序在伺服器旁、Scoop `apps\mongosh\current\bin`、`PATH`（MSI 安裝會加入）尋找，找不到時實例頁面顯示安裝方式。單節點 Replica Set（`rs0`）於啟動後以 `replSetInitiate` 建立，並等到節點成為 PRIMARY（最多 15 秒）才視為就緒，避免剛就緒時寫入出現 `NotWritablePrimary` |
+| Redis | ✅ 已實機驗證（5.0.14.1） | 無官方 Windows 版，支援社群原生編譯（Scoop `redis` 為 redis-windows；tporadowski 5.x 亦可）。❓ Microsoft Garnet（相容 RESP）尚未支援 |
+| Valkey | 🔲 | 沒有可取得的 Windows 版本；自訂資料夾可加入自行編譯的版本 |
+| Memcached | ✅ 已實機驗證（1.6.8） | 社群原生編譯（Scoop `memcached`），以命令列參數啟動 |
 
-## 4. 行程管理 🔲
+## 4. 行程管理 ✅
 
-- **啟動**：`ProcessStartInfo.ArgumentList` 傳遞參數（不自行組命令列字串）、`CreateNoWindow = true`，stdout/stderr 同 macOS 版寫入 `logs\service.log` 與記憶體環形緩衝區。
-- **優雅關閉**：Windows 沒有 `SIGTERM`。優先使用引擎自己的關閉指令：`mysqladmin shutdown`、`pg_ctl stop -m fast`、`redis-cli shutdown`、`mongosh` 執行 `db.adminCommand({shutdown: 1})`；逾時（10 秒）才 `Process.Kill()`。
-- **孤兒行程**：❓ 「結束 App 時停止所有資料庫」可用 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）保證 App 當掉時也不留下行程；但「保持在背景執行」與 App 重開後接管需要行程脫離 Job。需決定兩種模式如何切換。
-- **接管驗證**：依 `run.pid` 找到行程後，以 `Process.MainModule.FileName` 比對實例的伺服器執行檔路徑（不分大小寫），避免 PID 被重複使用時誤接管。
-- **Port 偵測**：`IPGlobalProperties.GetActiveTcpListeners()`；佔用程式以 `GetExtendedTcpTable`（iphlpapi）查 PID，取代 macOS 的 `lsof`。
-- **資源監控**：`Process.WorkingSet64`。
+- **啟動**：`ProcessStartInfo.ArgumentList` 傳遞參數（不自行組命令列字串）、`CreateNoWindow = true`，執行檔所在目錄加到 `PATH` 最前面。流程：Port 檢查 → 首次初始化 → 產生設定檔（實例「鎖定自訂設定檔」時略過）→ 啟動 → 寫入 `run.pid` → 間隔逐步拉長的 TCP 健康檢查（30 秒逾時）→ 引擎的啟動後步驟（MongoDB Replica Set）。初始化或啟動失敗時，從輸出中找出真正的錯誤行（`FATAL:`、`[ERROR]`、`error:` 等，略過時間戳記前綴並附上 `HINT:`）作為錯誤訊息。
+- **輸出**：stdout / stderr 寫入 `logs\service.log`（超過 10 MB 時輪替）與記憶體環形緩衝區。逐行判斷編碼：合法 UTF-8 就以 UTF-8 解碼，否則用系統 ANSI 字碼頁（繁體中文 Windows 為 CP950）——MySQL 等程式印出的 Windows 系統錯誤訊息是 ANSI 編碼。
+- **優雅關閉**：Windows 沒有 `SIGTERM`，各引擎改用自己的關閉方式，送出後等待 10 秒，逾時才 `Process.Kill(entireProcessTree: true)`：
 
-## 5. 介面 🔲
+  | 引擎 | 關閉方式 |
+  | :--- | :--- |
+  | MySQL / MariaDB | 設定具名事件 `MySQLShutdown<PID>`（伺服器在 Windows 上會等待這個事件，不需要帳密）；MySQL 8.4 不建立此事件，改用 `mysqladmin --no-defaults ... shutdown`（密碼經 `MYSQL_PWD` 環境變數傳入） |
+  | PostgreSQL | `pg_ctl stop -D <data> -m fast -W` |
+  | Redis / Valkey | 內建最小 RESP 用戶端直接送出 `AUTH` 與 `SHUTDOWN`，不依賴 `redis-cli` |
+  | MongoDB | 內建最小 BSON / OP_MSG 用戶端送出 `{shutdown: 1, force: true}`，不依賴 `mongosh` |
+  | Memcached | 不寫入磁碟，直接結束行程 |
 
-- 主視窗：`NavigationView`（對應 macOS 的 `NavigationSplitView`），Mica 背景 ✅（目前僅有引擎列表骨架）。
-- 系統匣圖示（對應 MenuBarExtra）：候選 `H.NotifyIcon.WinUI`。
-- 外部工具：終端機為 Windows Terminal（`wt.exe`）、PowerShell、cmd；資料庫用戶端為 TablePlus、DBeaver、DataGrip、HeidiSQL、MongoDB Compass 等，改以安裝路徑或 `App Paths` 登錄機碼偵測。開啟 CLI 時以 `SafeFormat.PowerShellQuote` 處理參數 ✅。
+- **孤兒行程** ❓：目前 App 當掉時資料庫會繼續執行，下次開啟時自動接管（已驗證）。若改用 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）保證不留下行程，「保持在背景執行」模式需要行程脫離 Job，兩種模式如何切換仍待決定。
+- **接管驗證** ✅：依 `run.pid` 找到行程後，以 `Process.MainModule.FileName` 完整比對實例的伺服器執行檔路徑（不分大小寫），避免 PID 被重複使用時誤接管。接管的行程無法再擷取輸出，日誌會註明。
+- **Port 偵測** ✅：`IPGlobalProperties.GetActiveTcpListeners()` 加上獨佔繫結測試；衝突時以 `GetExtendedTcpTable`（iphlpapi，App 專案）查出佔用的程式名稱與 PID，取代 macOS 的 `lsof`。
+- **資源監控** ✅：每 3 秒讀取 `Process.WorkingSet64`。
+
+## 5. 介面
+
+- 主視窗 ✅：`NavigationView`（對應 macOS 的 `NavigationSplitView`）、Mica 背景。左側為實例列表（狀態燈號）、執行中數量與「全部啟動 / 全部停止」；頁尾為「新增實例」、「版本中心」、設定。
+- 實例詳細頁 ✅：狀態、PID、記憶體、運行時間；連線網址與 CLI 指令（可複製）、測試連線、開啟 CLI；自動啟動與鎖定設定檔開關；即時日誌（關鍵字篩選、自動捲動、清空）；開啟資料夾、編輯設定檔、刪除實例。
+- 新增實例對話框 ✅：依引擎顯示對應選項（PostgreSQL 使用者、Redis 密碼與 AOF、MongoDB Replica Set、Memcached 記憶體上限），自動建議未被使用的 Port。
+- 版本中心 ✅：依引擎列出偵測到的版本與來源、各實例使用狀況、Scoop 安裝指令；未安裝 Scoop 時顯示安裝方式。
+- 結束 App ✅：預設先優雅停止所有資料庫（顯示進度遮罩）再關閉；可改為「保持在背景執行」，下次開啟時接管。
+- 系統匣圖示（對應 MenuBarExtra）🔲：候選 `H.NotifyIcon.WinUI`。
+- 外部工具：開啟 CLI ✅，使用 Windows Terminal（`wt.exe new-tab`）或 PowerShell，指令以 `-EncodedCommand` 傳遞，參數經 `SafeFormat.PowerShellQuote` 處理；Redis 密碼經 `REDISCLI_AUTH` 環境變數傳入，不出現在行程列表。資料庫用戶端（TablePlus、DBeaver、DataGrip、HeidiSQL、MongoDB Compass 等）偵測 🔲，改以安裝路徑或 `App Paths` 登錄機碼（HKCU / 唯讀 HKLM）。
 
 ## 6. 發佈 🔲
 
 - unpackaged、self-contained（隨附 .NET 與 Windows App SDK），先以 ZIP 發佈；之後評估 Inno Setup 或 MSIX。
 - 程式碼簽章：未簽章的執行檔會觸發 SmartScreen 警告，正式發佈前需評估 Azure Trusted Signing 或程式碼簽章憑證。
+
+## 7. 開發與疑難排解 ✅
+
+- 環境變數 `KURATAKO_HOME` 指定另一個資料根目錄（`settings.json` 與所有實例都在其中），開發與測試時不會動到 `%LOCALAPPDATA%\KuraTako`。
+- 未處理的例外附加寫入資料根目錄的 `crash.log`。

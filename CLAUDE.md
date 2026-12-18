@@ -20,12 +20,13 @@ dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64    # Windows on
 - Tests run on Microsoft.Testing.Platform (opted in via `global.json`), so use `dotnet test --project …`, not the old VSTest syntax.
 - `KuraTako.App` cannot build on macOS/Linux: the WinUI XAML compiler is Windows-only, so `dotnet build` of the whole `.slnx` fails off Windows. Build `KuraTako.Core` and the tests individually there; CI (`.github/workflows/ci.yml`, `windows-latest`) is the check for the App project.
 - The App needs an explicit `Platform` (`x64`/`ARM64`) and matching `-r win-x64`/`win-arm64`.
+- Set `KURATAKO_HOME` to a scratch folder when running the App during development, so settings and instances stay out of the real `%LOCALAPPDATA%\KuraTako`.
 - `TreatWarningsAsErrors` is on for every project (`Directory.Build.props`). Package versions are pinned centrally in `Directory.Packages.props`; `PackageReference` items carry no `Version`.
 
 ## Architecture
 
 - **`KuraTako.Core` must stay platform-neutral (`net10.0`)** so it is testable anywhere. Anything needing Win32 / WinRT (Job Objects, `GetExtendedTcpTable`, registry, tray icon) goes in the App project or a future `net10.0-windows` platform library, behind an interface Core can define.
-- **Engines are data-driven** like the macOS app: per-engine facts (id, port, config file name, `.exe` candidates relative to the binary root) live in `EngineMetadata` via `DatabaseEngineType.Metadata()`. Engine behavior (init, config generation, launch, graceful stop) is not ported yet.
+- **Engines are data-driven** like the macOS app: per-engine facts (id, port, config file name, `.exe` candidates relative to the binary root) live in `EngineMetadata` via `DatabaseEngineType.Metadata()`. Engine behavior (init, config generation, launch, graceful stop) lives in `EngineDriver`, switching on the engine; `InstanceProcessManager` runs the processes and `BinaryScanner` finds executables (Scoop, custom folders, managed downloads).
 - **JSON**: all persistence goes through `KuraTakoJson.Options` (camelCase, readable non-ASCII). Enum wire names are fixed with `[JsonStringEnumMemberName]` and match the macOS app and the shared manifest schema (`"mysql"`, `"postgresql"`, …); don't rename them. `RemoteManifest` must keep parsing macOS-format manifests.
 - **Paths**: build every path through `StoragePaths` / `InstanceDirectoryLayout` (root `%LOCALAPPDATA%\KuraTako`). Any externally supplied path component (manifest versions) must go through `StoragePaths.ManagedBinaryDirectory` / `PathSafety.IsSafePathComponent`, which applies Windows filename rules on every OS.
 - **Escaping**: user-supplied values in config files, URLs or terminal commands go through `SafeFormat` (`EscapeDoubleQuotedConfig`, `PercentEncodeUserInfo`, `PowerShellQuote`). Launch processes with `ProcessStartInfo.ArgumentList`, never a concatenated command line.
