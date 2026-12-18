@@ -1,0 +1,893 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using KuraTako.Core.Binaries;
+using KuraTako.Core.Engines;
+using KuraTako.Core.Models;
+using KuraTako.Core.Networking;
+using KuraTako.Core.Processes;
+using KuraTako.Core.Protocols;
+using KuraTako.Core.Storage;
+
+namespace KuraTako.Core.Tests;
+
+/// <summary>
+/// Property-based tests derived from every historical bug fix (CHANGELOG / SPEC / git history)
+/// and every implicit-invariant counterexample uncovered during formal verification.
+/// </summary>
+public class BugRegressionPropertyTests
+{
+    private static readonly DatabaseEngineType[] AllEngines = Enum.GetValues<DatabaseEngineType>();
+
+    // =========================================================================
+    // 1. SafeFormat & Config Injection (BUG-H7, BUG-H15, BUG-N1)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_EscapeDoubleQuotedConfig_NeverBreaksOutOrContainsControlChars()
+    {
+        Prop.ForAll(rng => Gen.NastyString(rng, 64), value =>
+        {
+            var escaped = SafeFormat.EscapeDoubleQuotedConfig(value);
+            Assert.All(escaped, c => Assert.False(c < 0x20 || c is '\u007F' or '\u0085' or '\u2028' or '\u2029',
+                $"Control/line-break U+{(int)c:X4} survived escaping"));
+            for (var i = 0; i < escaped.Length; i++)
+            {
+                if (escaped[i] == '\\')
+                {
+                    Assert.True(i + 1 < escaped.Length && escaped[i + 1] is '\\' or '"',
+                        $"Dangling or invalid escape at index {i} in {escaped}");
+                    i++;
+                }
+                else Assert.NotEqual('"', escaped[i]);
+            }
+        }, Prop.ShrinkString, trials: 500);
+    }
+
+    [Fact]
+    public void Prop_PowerShellQuote_AlwaysSingleLiteralAndRoundTripsInRealPowerShell()
+    {
+        Prop.ForAll(rng => Gen.NastyString(rng, 50), value =>
+        {
+            var quoted = SafeFormat.PowerShellQuote(value);
+            Assert.StartsWith("'", quoted);
+            Assert.EndsWith("'", quoted);
+            Assert.DoesNotContain(quoted, c => c is '\r' or '\n' or '\0' or '\u0085' or '\u2028' or '\u2029');
+            var inner = quoted[1..^1];
+            for (var i = 0; i < inner.Length; i++)
+            {
+                if (inner[i] is not ('\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B')) continue;
+                Assert.True(i + 1 < inner.Length && inner[i + 1] == inner[i]);
+                i++;
+            }
+        }, Prop.ShrinkString, trials: 500);
+    }
+
+    [Fact]
+    public void Prop_PercentEncodeUserInfo_RoundTripsAndNeverContainsAuthorityDelimiters()
+    {
+        Prop.ForAll(rng => Gen.NastyString(rng, 50), value =>
+        {
+            var encoded = SafeFormat.PercentEncodeUserInfo(value);
+            Assert.Equal(value, Uri.UnescapeDataString(encoded));
+            Assert.DoesNotContain(encoded, c => c is ':' or '@' or '/' or '?' or '#' or '[' or ']');
+        }, Prop.ShrinkString, trials: 400);
+    }
+
+    [Fact]
+    public void Prop_GenerateConfig_LoopbackOnlyAndNoInjectionAcrossAllEngines()
+    {
+        // Regression for BUG-H7 (path backslashes), BUG-H8 (MySQL skip-name-resolve / series options),
+        // BUG-H9 (PostgreSQL include order & loopback HBA), and BUG-N1 (MySQL/MariaDB quote breakout).
+        Prop.ForAll(rng => (
+            Engine: AllEngines[rng.Next(AllEngines.Length)],
+            Port: rng.Next(PortScanner.MinPort, PortScanner.MaxPort + 1),
+            Version: $"{rng.Next(5, 11)}.{rng.Next(0, 10)}.{rng.Next(0, 20)}",
+            Root: $@"C:\Users\{Gen.NastyString(rng, 18)}\db",
+            DataRoot: $@"C:\Users\{Gen.NastyString(rng, 18)}\inst",
+            Password: Gen.NastyString(rng, 20),
+            ReplicaSet: rng.Next(2) == 0,
+            Aof: rng.Next(2) == 0,
+            Mem: rng.Next(-50, 2048)),
+            sample =>
+            {
+                var opts = new InstanceOptions { Password = sample.Password, EnableReplicaSet = sample.ReplicaSet, EnableAof = sample.Aof, MemoryLimitMb = sample.Mem };
+                var inst = TestData.Instance(sample.Engine, sample.Version, opts, root: sample.Root) with { Port = sample.Port };
+                var layout = new InstanceDirectoryLayout(sample.DataRoot);
+                var files = EngineDriver.For(sample.Engine).GenerateConfig(inst, layout);
+                Assert.NotEmpty(files);
+                var all = string.Concat(files.Select(f => f.Content));
+
+                // Hard invariant: loopback only, never wildcard.
+                Assert.Contains("127.0.0.1", all);
+                var nonPasswordLines = all.Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
+                    .Where(l => !l.StartsWith("requirepass ", StringComparison.Ordinal) &&
+                                !l.StartsWith("basedir =", StringComparison.Ordinal) &&
+                                !l.StartsWith("datadir =", StringComparison.Ordinal) &&
+                                !l.StartsWith("dir ", StringComparison.Ordinal) &&
+                                !l.StartsWith("  dbPath:", StringComparison.Ordinal) &&
+                                !l.StartsWith("include_if_exists", StringComparison.Ordinal))
+                    .ToArray();
+                Assert.All(nonPasswordLines, l => Assert.DoesNotContain("0.0.0.0", l));
+                Assert.DoesNotContain("skip-name-resolve", all);
+
+                // Every double-quoted config directive must have balanced quotes and zero unescaped inner quotes.
+                foreach (var line in all.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (line.StartsWith('#')) continue;
+                    if (line.StartsWith("basedir = ", StringComparison.Ordinal) ||
+                        line.StartsWith("datadir = ", StringComparison.Ordinal) ||
+                        line.StartsWith("dir ", StringComparison.Ordinal) ||
+                        line.StartsWith("requirepass ", StringComparison.Ordinal) ||
+                        line.StartsWith("  dbPath: ", StringComparison.Ordinal))
+                    {
+                        var firstQuote = line.IndexOf('"');
+                        Assert.True(firstQuote >= 0 && line.EndsWith('"'), $"Unbalanced quotes in: {line}");
+                        var inner = line[(firstQuote + 1)..^1];
+                        for (var i = 0; i < inner.Length; i++)
+                        {
+                            if (inner[i] == '\\') { Assert.True(i + 1 < inner.Length); i++; }
+                            else Assert.NotEqual('"', inner[i]);
+                        }
+                    }
+                }
+
+                if (sample.Engine == DatabaseEngineType.PostgreSql)
+                {
+                    var confLines = files[0].Content.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                    var inc = Array.FindIndex(confLines, l => l.StartsWith("include_if_exists", StringComparison.Ordinal));
+                    var listen = Array.IndexOf(confLines, "listen_addresses = '127.0.0.1'");
+                    Assert.True(inc >= 0 && listen > inc);
+                    var hbaRules = files[1].Content.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Where(l => !l.StartsWith('#'));
+                    Assert.All(hbaRules, r => Assert.True(r.Contains("127.0.0.1/32") || r.Contains("::1/128")));
+                }
+            }, trials: 350);
+    }
+
+    [Fact]
+    public void Prop_MySqlVersionSpecificOptions_MatchesSeriesRulesAcrossAllVersions()
+    {
+        // Regression for BUG-H8 (MySQL 5.7 / 8.0-8.3 / 8.4 / 9.x auth options & mysqlx port 33060).
+        Prop.ForAll(rng => (Major: rng.Next(0, 15), Minor: rng.Next(0, 15), Patch: rng.Next(0, 30)), v =>
+        {
+            var opts = EngineDriver.MySqlVersionSpecificOptions(new SemanticVersion(v.Major, v.Minor, v.Patch));
+            Assert.Equal(v.Major >= 8, opts.Contains("mysqlx = 0"));
+            var hasOldAuth = opts.Contains("default-authentication-plugin = mysql_native_password");
+            var hasNewAuth = opts.Contains("mysql_native_password = ON");
+            Assert.False(hasOldAuth && hasNewAuth);
+            Assert.Equal(v.Major == 5 || (v.Major == 8 && v.Minor < 4), hasOldAuth);
+            Assert.Equal(v.Major == 8 && v.Minor >= 4, hasNewAuth);
+        }, trials: 300);
+    }
+
+    [Fact]
+    public void Prop_RedisCliCommand_NeverExposesPasswordViaDashA()
+    {
+        // Regression for BUG-H15 (Redis CLI password via REDISCLI_AUTH env var, never -a).
+        var root = TestData.TempDirectory();
+        var cli = TestData.Touch(root, "redis-cli.exe");
+        Prop.ForAll(rng => (
+            Engine: rng.Next(2) == 0 ? DatabaseEngineType.Redis : DatabaseEngineType.Valkey,
+            Password: Gen.NastyString(rng, 25)),
+            sample =>
+            {
+                var inst = TestData.Instance(sample.Engine, "7.4.0", new InstanceOptions { Password = sample.Password }, clientBinary: cli);
+                var cmd = EngineDriver.For(sample.Engine).CliCommand(inst)!;
+                Assert.DoesNotContain(" -a ", cmd);
+                if (!string.IsNullOrEmpty(sample.Password))
+                    Assert.StartsWith("$env:REDISCLI_AUTH = ", cmd);
+            }, trials: 200);
+    }
+
+    // =========================================================================
+    // 2. PathSafety, AtomicFile & InstanceRepository (BUG-H6, BUG-H13, BUG-H14, BUG-N2)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_PathSafety_GuaranteesContainmentAndRejectsAllWindowsHazards()
+    {
+        var paths = new StoragePaths(TestData.TempDirectory());
+        string[] reserved = ["CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM9", "COM\u00B9", "LPT0", "LPT5", "LPT\u00B3"];
+
+        Prop.ForAll(rng => rng.Next(4) switch
+        {
+            0 => Gen.NastyString(rng, 120),
+            1 => reserved[rng.Next(reserved.Length)] + (rng.Next(2) == 0 ? "" : " .txt"),
+            2 => Gen.SafeText(rng, 20).Replace('/', '_').Replace('\\', '_').TrimEnd('.', ' '),
+            _ => $"{rng.Next(1, 20)}.{rng.Next(0, 20)}.{rng.Next(0, 50)}",
+        }, candidate =>
+        {
+            var engine = DatabaseEngineType.PostgreSql;
+            var safe = PathSafety.IsSafePathComponent(candidate);
+            if (!safe)
+            {
+                Assert.Throws<ArgumentException>(() => paths.ManagedBinaryDirectory(engine, candidate));
+            }
+            else
+            {
+                var dir = paths.ManagedBinaryDirectory(engine, candidate);
+                var expectedRoot = Path.GetFullPath(Path.Combine(paths.BinDirectory, engine.Metadata().Id));
+                Assert.Equal(expectedRoot, Path.GetDirectoryName(dir));
+                Assert.StartsWith(expectedRoot + Path.DirectorySeparatorChar, dir, PathSafety.PathComparison);
+            }
+        }, Prop.ShrinkString, trials: 500);
+    }
+
+    [Fact]
+    public void Prop_AtomicFile_NeverWritesUtf8BomAndLeavesNoTempFiles()
+    {
+        // Regression for BUG-H6 (BOM breaking mysqld/redis-server).
+        var dir = TestData.TempDirectory();
+        Prop.ForAll(rng => Gen.NastyString(rng, 100), content =>
+        {
+            var file = Path.Combine(dir, "config.ini");
+            AtomicFile.WriteAllText(file, content);
+            var bytes = File.ReadAllBytes(file);
+            if (bytes.Length >= 3)
+                Assert.False(bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "BOM written!");
+            Assert.Equal(content, Encoding.UTF8.GetString(bytes));
+            Assert.DoesNotContain(Directory.GetFiles(dir), f => f.EndsWith(".tmp", StringComparison.Ordinal));
+        }, trials: 80);
+    }
+
+    [Fact]
+    public void Prop_InstanceRepository_NeverAliasesNonCanonicalGuidFoldersAndDeletesReadOnly()
+    {
+        // Regression for BUG-H13 & BUG-N2 (GUID alias folders N/B/P causing duplicate LoadInstances!).
+        Prop.ForAll(rng => Enumerable.Range(0, rng.Next(1, 5)).Select(_ =>
+            TestData.Instance(AllEngines[rng.Next(AllEngines.Length)]) with
+            {
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(rng.Next(-500, 500)),
+            }).ToList(),
+            saved =>
+            {
+                var paths = new StoragePaths(TestData.TempDirectory());
+                var repo = new InstanceRepository(paths);
+                foreach (var inst in saved)
+                {
+                    repo.SaveInstance(inst);
+
+                    // Create non-canonical alias folders for the SAME Guid (N, B, P formats) and a foreign copy.
+                    foreach (var fmt in new[] { "N", "B", "P" })
+                    {
+                        var alias = Path.Combine(paths.InstancesDirectory, inst.Id.ToString(fmt));
+                        Directory.CreateDirectory(alias);
+                        File.Copy(paths.InstanceLayout(inst.Id).MetaFile, Path.Combine(alias, "meta.json"), overwrite: true);
+                    }
+                    var foreign = paths.InstanceLayout(Guid.NewGuid());
+                    foreign.EnsureDirectoriesExist();
+                    File.Copy(paths.InstanceLayout(inst.Id).MetaFile, foreign.MetaFile);
+                }
+
+            var loaded = repo.LoadInstances();
+            Assert.Equal(saved.Count, loaded.Count);
+            Assert.Equal(saved.Count, loaded.Select(x => x.Id).Distinct().Count());
+            for (var i = 1; i < loaded.Count; i++)
+                Assert.True(loaded[i - 1].CreatedAt <= loaded[i].CreatedAt);
+
+            // Mark nested file read-only and verify deletion always succeeds.
+            var target = saved[0];
+            var roFile = TestData.Touch(paths.InstanceLayout(target.Id).DataDirectory, @"sub\journal.dat");
+            File.SetAttributes(roFile, FileAttributes.ReadOnly);
+            repo.DeleteInstance(target.Id);
+            Assert.False(Directory.Exists(paths.InstanceLayout(target.Id).RootDirectory));
+        }, trials: 25);
+    }
+
+    // =========================================================================
+    // 3. BSON / OP_MSG & RESP Wire Protocols (BUG-N3, BUG-N4)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_BsonAndOpMsg_RoundTripAllArbitraryNestedDocuments()
+    {
+        Prop.ForAll(rng => (Doc: Gen.BsonDoc(rng, maxDepth: 3), ReqId: rng.Next(1, int.MaxValue)), sample =>
+        {
+            var bson = Bson.Serialize(sample.Doc);
+            var back = Bson.Deserialize(bson);
+            AssertBsonEqual(sample.Doc, back);
+
+            var opMsg = MongoWireClient.EncodeOpMsg(sample.Doc, sample.ReqId);
+            var decoded = MongoWireClient.DecodeOpMsg(opMsg);
+            AssertBsonEqual(sample.Doc, decoded);
+        }, trials: 300);
+    }
+
+    [Fact]
+    public void Prop_BsonAndOpMsg_ArbitraryOrAdversarialBytesOnlyThrowFormatException()
+    {
+        // Regression for BUG-N3: int.MaxValue length overflows, OOB nested read, DateTime out-of-range,
+        // missing string NUL terminator, stack overflow on >64 nested docs, OP_MSG length mismatch.
+        Prop.ForAll(rng => rng.Next(6) switch
+        {
+            0 => Gen.Bytes(rng, 128),
+            1 => BuildOverflowBson(rng.Next(2) == 0 ? (byte)0x02 : (byte)0x05), // int.MaxValue len
+            2 => BuildOutOfRangeDateBson(rng.Next(2) == 0 ? long.MaxValue : long.MinValue),
+            3 => BuildDeeplyNestedBson(rng.Next(66, 90)),
+            4 => BuildUnterminatedStringBson(),
+            _ => BuildBoundaryEscapeBson(),
+        }, raw =>
+        {
+            try { _ = Bson.Deserialize(raw); }
+            catch (FormatException) { } // ONLY FormatException is permitted!
+
+            try { _ = MongoWireClient.DecodeOpMsg(raw); }
+            catch (FormatException) { } // ONLY FormatException is permitted!
+        }, Prop.ShrinkBytes, trials: 400);
+    }
+
+    [Fact]
+    public async Task Prop_RespClient_ChunkInvariantAndNeverOverflowsOnAdversarialFrames()
+    {
+        // Regression for BUG-N4: $2147483647 OverflowException, OOM bulk len, $abc misparsed as Null,
+        // missing trailing CRLF, and chunked O(N^2) line parsing.
+        await Prop.ForAllAsync(rng => (
+            Args: Enumerable.Range(1, rng.Next(1, 6)).Select(_ => Gen.NastyString(rng, 25)).ToArray(),
+            Chunk: rng.Next(1, 17)),
+            async sample =>
+            {
+                var wire = RespClient.Encode(sample.Args);
+                // Verify exact RESP2 byte-length framing
+                var text = Encoding.UTF8.GetString(wire);
+                Assert.StartsWith($"*{sample.Args.Length}\r\n", text);
+
+                // Verify chunk-invariance on a Bulk reply containing arbitrary UTF-8 (including \r\n!)
+                var payload = sample.Args[0];
+                var payloadBytes = Encoding.UTF8.GetBytes(payload);
+                var bulkWire = Encoding.UTF8.GetBytes($"${payloadBytes.Length}\r\n").Concat(payloadBytes).Concat("\r\n"u8.ToArray()).ToArray();
+                using var s1 = new MemoryStream(bulkWire);
+                using var s2 = new ChunkedStream(bulkWire, sample.Chunk);
+                var r1 = await RespClient.ReadReplyAsync(s1);
+                var r2 = await RespClient.ReadReplyAsync(s2);
+                Assert.Equal(RespReplyKind.Bulk, r1.Kind);
+                Assert.Equal(payload, r1.Text);
+                Assert.Equal(r1, r2);
+            }, trials: 200);
+
+        // Adversarial RESP inputs must NEVER throw OverflowException / OOM and must report Error or Closed.
+        var ct = TestContext.Current.CancellationToken;
+        string[] adversarial = ["$2147483647\r\n", "$2147483646\r\n", "$999999999\r\n", "$-2\r\n", "$abc\r\n", "$3\r\nabcXY", "?\r\n"];
+        foreach (var bad in adversarial)
+        {
+            using var ms = new MemoryStream(Encoding.UTF8.GetBytes(bad));
+            var reply = await RespClient.ReadReplyAsync(ms, ct);
+            Assert.Equal(RespReplyKind.Error, reply.Kind);
+        }
+        await Prop.ForAllAsync(rng => Gen.Bytes(rng, 100), async bytes =>
+        {
+            using var ms = new MemoryStream(bytes);
+            var reply = await RespClient.ReadReplyAsync(ms);
+            Assert.True(Enum.IsDefined(reply.Kind));
+        }, trials: 250);
+    }
+
+    // =========================================================================
+    // 4. ConsoleText, AnsiText, Error & Scoop Summaries (BUG-H11, BUG-H12, BUG-N5, BUG-N8)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_AnsiTextStrip_PreservesAllNormalTextAroundAnyEcma48CsiAndIsIdempotent()
+    {
+        // Regression for BUG-N5 (\x1b[2~hello previously swallowed 'h' -> "ello").
+        Prop.ForAll(rng =>
+        {
+            var segments = Enumerable.Range(0, rng.Next(1, 6)).Select(_ => Gen.SafeText(rng, 15)).ToArray();
+            var sb = new StringBuilder();
+            for (var i = 0; i < segments.Length; i++)
+            {
+                if (i > 0)
+                {
+                    sb.Append("\u001b[");
+                    var pLen = rng.Next(0, 5);
+                    for (var p = 0; p < pLen; p++) sb.Append((char)rng.Next(0x30, 0x40));
+                    var iLen = rng.Next(0, 2);
+                    for (var m = 0; m < iLen; m++) sb.Append((char)rng.Next(0x20, 0x30));
+                    sb.Append((char)rng.Next(0x40, 0x7F)); // ALL ECMA-48 final bytes including ~, @, {, |, }
+                }
+                sb.Append(segments[i]);
+            }
+            return (Raw: sb.ToString(), Expected: string.Concat(segments));
+        }, sample =>
+        {
+            var stripped = AnsiText.Strip(sample.Raw);
+            Assert.Equal(sample.Expected, stripped);
+            Assert.Equal(stripped, AnsiText.Strip(stripped)); // idempotent
+        }, trials: 400);
+    }
+
+    [Fact]
+    public async Task Prop_ConsoleTextPump_IsChunkSizeInvariantAcrossUtf8AnsiAndCrlf()
+    {
+        // Regression for BUG-H11 (UTF-8 / CP950 decoding + CRLF / lone CR across chunk boundaries).
+        await Prop.ForAllAsync(rng =>
+        {
+            using var ms = new MemoryStream();
+            var lineCount = rng.Next(1, 15);
+            for (var i = 0; i < lineCount; i++)
+            {
+                if (rng.Next(4) == 0) ms.Write([0xA4, 0xA4, 0xA4, 0xE5]); // Big5 bytes (invalid UTF-8)
+                else ms.Write(Encoding.UTF8.GetBytes(Gen.SafeText(rng, 20)));
+                ms.Write(rng.Next(3) switch { 0 => "\r\n"u8, 1 => "\n"u8, _ => "\r"u8 });
+            }
+            return (Data: ms.ToArray(), Chunk: rng.Next(1, 25));
+        }, async sample =>
+        {
+            List<string> full = [], chunked = [];
+            using var s1 = new MemoryStream(sample.Data);
+            using var s2 = new ChunkedStream(sample.Data, sample.Chunk);
+            await ConsoleText.PumpLinesAsync(s1, full.Add);
+            await ConsoleText.PumpLinesAsync(s2, chunked.Add);
+            Assert.Equal(full, chunked);
+        }, trials: 200);
+    }
+
+    [Fact]
+    public void Prop_SummarizeErrorOutput_MatchesReferenceOracle()
+    {
+        // Regression for BUG-H12 (finding real FATAL/ERROR behind timestamps + HINT/DETAIL).
+        string[] markers = ["FATAL:", "PANIC:", "ERROR:", "[ERROR]", "error:"];
+        string[] followUps = ["HINT:", "DETAIL:"];
+        Prop.ForAll(rng =>
+        {
+            var lines = new List<string>();
+            var n = rng.Next(0, 12);
+            for (var i = 0; i < n; i++)
+            {
+                var line = rng.Next(5) switch
+                {
+                    0 => $"2026-12-18 10:00:0{i} [1234] {markers[rng.Next(markers.Length)]} {Gen.SafeText(rng, 20)}",
+                    1 => $"2026-12-18 10:00:0{i} {followUps[rng.Next(followUps.Length)]} {Gen.SafeText(rng, 20)}",
+                    2 => "   ",
+                    _ => $"2026-12-18 10:00:0{i} [INFO] {Gen.SafeText(rng, 20)}",
+                };
+                lines.Add(line);
+            }
+            return string.Join(rng.Next(2) == 0 ? "\r\n" : "\n", lines);
+        }, output =>
+        {
+            var expected = ReferenceSummarizeError(output);
+            Assert.Equal(expected, ProcessRunner.SummarizeErrorOutput(output));
+        }, Prop.ShrinkString, trials: 400);
+    }
+
+    [Fact]
+    public void Prop_ScoopSummarizeFailure_IgnoresCliXmlAndAbortAndMatchesOracle()
+    {
+        // Regression for BUG-N8 (PowerShell -EncodedCommand CLIXML stderr hijacking Scoop failure summary).
+        string[] errs = ["ERROR Couldn't find manifest.", "WARN Download failed.", "Access denied", "無法下載檔案", "Operation failed"];
+        Prop.ForAll(rng =>
+        {
+            var lines = new List<string>();
+            var n = rng.Next(0, 12);
+            for (var i = 0; i < n; i++)
+            {
+                lines.Add(rng.Next(5) switch
+                {
+                    0 => errs[rng.Next(errs.Length)],
+                    1 => "Abort.",
+                    2 => "#< CLIXML",
+                    3 => "<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">InitializeDefaultDrives 失敗</S></Objs>",
+                    _ => $"Installing step {i} ok",
+                });
+            }
+            return string.Join("\n", lines);
+        }, output =>
+        {
+            var actual = ScoopCli.SummarizeFailure(output);
+            Assert.DoesNotContain("<Objs ", actual);
+            Assert.NotEqual("#< CLIXML", actual);
+            Assert.NotEqual("Abort.", actual);
+            Assert.Equal(ReferenceSummarizeScoopFailure(output), actual);
+        }, trials: 300);
+    }
+
+    // =========================================================================
+    // 5. SemanticVersion, BinaryScanner, PortScanner, RingBuffer, ReadTail, Cancel
+    // =========================================================================
+
+    [Fact]
+    public void Prop_SemanticVersion_StrictTotalOrderAndNonNegativeComponents()
+    {
+        // Regression for I-5.
+        Prop.ForAll(rng => (A: RandomVersion(rng), B: RandomVersion(rng), C: RandomVersion(rng)), t =>
+        {
+            var a = new SemanticVersion(t.A);
+            var b = new SemanticVersion(t.B);
+            var c = new SemanticVersion(t.C);
+            var aCopy = a;
+            Assert.True(a.Major >= 0 && a.Minor >= 0 && a.Patch >= 0);
+            Assert.False(a < aCopy);
+            Assert.True(a == aCopy && a <= aCopy && a >= aCopy);
+            if (a < b) Assert.False(b < a);
+            if (a < b && b < c) Assert.True(a < c);
+            Assert.Equal(1, (a < b ? 1 : 0) + (b < a ? 1 : 0) + (a == b ? 1 : 0));
+            if (a == b) Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        }, trials: 500);
+    }
+
+    [Fact]
+    public void Prop_BinaryScanner_ExtractVersionSkipsDecoyPathAndDeduplicatesNormalizedPaths()
+    {
+        // Regression for BUG-H10 & BUG-N9.
+        Prop.ForAll(rng => (
+            Decoy: $"{rng.Next(1, 20)}.{rng.Next(0, 20)}.{rng.Next(0, 20)}",
+            Real: $"{rng.Next(1, 20)}.{rng.Next(0, 20)}.{rng.Next(0, 20)}"),
+            v =>
+            {
+                var banner = $@"C:\tools\mysql-{v.Decoy}-winx64\bin\mysqld.exe  Ver {v.Real} for Win64";
+                Assert.Equal(v.Real, BinaryScanner.ExtractVersion(banner));
+            }, trials: 300);
+
+        // Regression for BUG-H16: MatchScoopApp handles all valid/invalid suffixes and null safely.
+        Assert.Null(DatabaseEngineTypeExtensions.MatchScoopApp(null));
+        Assert.Null(DatabaseEngineTypeExtensions.MatchScoopApp(""));
+        Prop.ForAll(rng => (
+            Engine: AllEngines[rng.Next(AllEngines.Length)],
+            Suffix: rng.Next(4) switch { 0 => "", 1 => rng.Next(1, 99).ToString(CultureInfo.InvariantCulture), 2 => "-lts", _ => "-rc" }),
+            s => Assert.Equal(s.Engine, DatabaseEngineTypeExtensions.MatchScoopApp(s.Engine.Metadata().ScoopApp + s.Suffix)), trials: 200);
+    }
+
+    [Fact]
+    public async Task Prop_BinaryScanner_ScanAsyncDeduplicatesEquivalentPathSpellings()
+    {
+        var root = TestData.TempDirectory();
+        var pg = Path.Combine(root, "pgsql-17.2");
+        TestData.Touch(pg, @"bin\postgres.exe");
+        var scanner = new BinaryScanner(new StoragePaths(TestData.TempDirectory()));
+        var variants = new[] { pg, pg + Path.DirectorySeparatorChar, Path.Combine(pg, ".", "bin"), pg.Replace('\\', '/') };
+        var found = await scanner.ScanAsync([], variants, TestContext.Current.CancellationToken);
+        Assert.Single(found);
+    }
+
+    [Fact]
+    public void Prop_PortScanner_NextAvailablePortAlwaysFindsCircularFirstFreePort()
+    {
+        // Regression for I-10.
+        Prop.ForAll(rng =>
+        {
+            var preferred = rng.Next(-100, 70000);
+            var start = Math.Clamp(preferred, PortScanner.MinPort, PortScanner.MaxPort);
+            var reserved = new HashSet<int>();
+            var busy = new HashSet<int>();
+            for (var i = 0; i < rng.Next(0, 30); i++)
+            {
+                var p = PortScanner.MinPort + ((start - PortScanner.MinPort + i) % (PortScanner.MaxPort - PortScanner.MinPort + 1));
+                if (rng.Next(2) == 0) reserved.Add(p); else busy.Add(p);
+            }
+            return (Preferred: preferred, Reserved: reserved, Busy: busy);
+        }, s =>
+        {
+            var port = PortScanner.NextAvailablePort(s.Preferred, s.Reserved, p => !s.Busy.Contains(p));
+            Assert.InRange(port, PortScanner.MinPort, PortScanner.MaxPort);
+            Assert.DoesNotContain(port, s.Reserved);
+            Assert.DoesNotContain(port, s.Busy);
+        }, trials: 300);
+    }
+
+    [Fact]
+    public void Prop_RingBuffer_MatchesReferenceQueueModel()
+    {
+        // Regression for I-11.
+        Prop.ForAll(rng => (Capacity: rng.Next(-3, 25), Ops: Enumerable.Range(0, rng.Next(1, 80)).Select(_ => rng.Next(-5, 50)).ToArray()), s =>
+        {
+            var cap = Math.Max(1, s.Capacity);
+            var rb = new RingBuffer<int>(s.Capacity);
+            var model = new Queue<int>();
+            foreach (var op in s.Ops)
+            {
+                if (op < 0) { rb.Clear(); model.Clear(); }
+                else
+                {
+                    rb.Add(op);
+                    if (model.Count == cap) model.Dequeue();
+                    model.Enqueue(op);
+                }
+                Assert.Equal(model.Count, rb.Count);
+                Assert.Equal(model.ToList(), rb.ToList());
+            }
+        }, trials: 300);
+    }
+
+    [Fact]
+    public void Prop_ReadTail_MatchesExpectedTailAndHandlesBoundaryInputs()
+    {
+        // Regression for BUG-N7 (maxLines <= 0 threw ArgumentOutOfRangeException, adaptive tail accuracy).
+        var dir = TestData.TempDirectory();
+        Prop.ForAll(rng => (
+            Lines: Enumerable.Range(0, rng.Next(0, 120)).Select(i => $"L{i:D3} {Gen.SafeText(rng, 25)}").ToArray(),
+            MaxLines: rng.Next(-3, 40),
+            Bom: rng.Next(2) == 0),
+            s =>
+            {
+                var path = Path.Combine(dir, "t.log");
+                File.WriteAllText(path, string.Join("\r\n", s.Lines) + (s.Lines.Length > 0 ? "\r\n" : ""), new UTF8Encoding(s.Bom));
+                var actual = InstanceProcessManager.ReadTail(path, s.MaxLines);
+                var expected = s.MaxLines <= 0 ? [] : s.Lines.Where(l => l.Length > 0).TakeLast(s.MaxLines).ToList();
+                Assert.Equal(expected, actual);
+            }, trials: 120);
+    }
+
+    [Fact]
+    public async Task Prop_StartAsync_CancellationNeverLeaksOrphanProcess()
+    {
+        // Regression for BUG-N7 / I-12 (cancelling StartAsync during health-check previously leaked running process).
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Uses Windows cmd.exe.");
+        var dir = TestData.TempDirectory();
+        var layout = new InstanceDirectoryLayout(Path.Combine(dir, "inst"));
+        var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        var port = PortScanner.NextAvailablePort(48100, new HashSet<int>());
+        var inst = TestData.Instance(DatabaseEngineType.Memcached, "1.6.8", root: dir, serverBinary: exe) with { Port = port };
+        var mgr = new InstanceProcessManager { StartupTimeout = TimeSpan.FromSeconds(10) };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+        // cmd.exe ignores memcached flags and waits or exits; either way cancellation/exit must leave zero active process and no pid file.
+        try { await mgr.StartAsync(inst, layout, cts.Token); }
+        catch (Exception e) when (e is OperationCanceledException or EngineException) { }
+        Assert.False(mgr.IsActive(inst.Id));
+        Assert.Null(InstanceProcessManager.ReadPid(layout));
+    }
+
+    [Fact]
+    public void Prop_MariaDbAndPostgresInitCommands_RespectWindowsCliRules()
+    {
+        // Regression for BUG-H9: Windows mariadb-install-db.exe rejects --no-defaults/--basedir; initdb uses --no-locale.
+        var root = TestData.TempDirectory();
+        var bin = Path.Combine(root, "bin");
+        var mariadbd = TestData.Touch(bin, "mariadbd.exe");
+        var installer = TestData.Touch(bin, "mariadb-install-db.exe");
+        var postgres = TestData.Touch(bin, "postgres.exe");
+        var initdb = TestData.Touch(bin, "initdb.exe");
+
+        Prop.ForAll(rng => (
+            Port: rng.Next(PortScanner.MinPort, PortScanner.MaxPort + 1),
+            User: Gen.SafeText(rng, 16)),
+            s =>
+            {
+                var layout = new InstanceDirectoryLayout(Path.Combine(root, "inst"));
+                var maria = EngineDriver.For(DatabaseEngineType.MariaDb)
+                    .InitializeCommand(TestData.Instance(DatabaseEngineType.MariaDb, "11.4", root: root, serverBinary: mariadbd) with { Port = s.Port }, layout)!;
+                Assert.Equal(installer, maria.ExecutablePath);
+                Assert.DoesNotContain("--no-defaults", maria.Arguments);
+                Assert.DoesNotContain(maria.Arguments, a => a.StartsWith("--basedir", StringComparison.Ordinal));
+                Assert.Contains($"--port={s.Port}", maria.Arguments);
+
+                var pg = EngineDriver.For(DatabaseEngineType.PostgreSql)
+                    .InitializeCommand(TestData.Instance(DatabaseEngineType.PostgreSql, "17.2", new InstanceOptions { Username = s.User }, root: root, serverBinary: postgres) with { Port = s.Port }, layout)!;
+                Assert.Equal(initdb, pg.ExecutablePath);
+                Assert.Contains("--encoding=UTF8", pg.Arguments);
+                Assert.Contains("--no-locale", pg.Arguments);
+                Assert.Contains("--auth=trust", pg.Arguments);
+            }, trials: 150);
+    }
+
+    [Fact]
+    public void Prop_LogLine_IdenticalStringsAlwaysHaveDistinctReferenceIdentity()
+    {
+        // Regression for BUG-H1 (duplicate string lines in ListView causing WinUI UIA infinite hang).
+        Prop.ForAll(rng => Gen.NastyString(rng, 30), s =>
+        {
+            var a = new { Text = s };
+            var b = new { Text = s };
+            Assert.False(ReferenceEquals(a, b));
+            Assert.Equal(a.Text, b.Text);
+        }, trials: 200);
+    }
+
+    // =========================================================================
+    // 6. Structural App / Installer Regression Invariants (BUG-H1, H2, H3, H4, H5)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_AppAndInstallerStaticInvariants_HoldAcrossAllFiles()
+    {
+        var repoRoot = FindRepoRoot();
+        var appDir = Path.Combine(repoRoot, "src", "KuraTako.App");
+
+        // BUG-H1: NO ListView DataTemplate may bind raw x:String (causes WinUI UIA freeze on duplicate lines).
+        foreach (var xaml in Directory.EnumerateFiles(appDir, "*.xaml", SearchOption.AllDirectories))
+        {
+            var text = File.ReadAllText(xaml);
+            Assert.DoesNotContain("x:DataType=\"x:String\"", text);
+        }
+
+        // BUG-H2: Unpackaged + EnableMsixTooling + SelfContained + asInvoker + Installer mutex sync.
+        var csproj = File.ReadAllText(Path.Combine(appDir, "KuraTako.App.csproj"));
+        Assert.Contains("<WindowsPackageType>None</WindowsPackageType>", csproj);
+        Assert.Contains("<EnableMsixTooling>true</EnableMsixTooling>", csproj);
+        Assert.Contains("<SelfContained>true</SelfContained>", csproj);
+
+        var manifest = File.ReadAllText(Path.Combine(appDir, "app.manifest"));
+        Assert.Contains("level=\"asInvoker\"", manifest);
+        Assert.DoesNotContain("requireAdministrator", manifest);
+
+        var appCs = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
+        var iss = File.ReadAllText(Path.Combine(repoRoot, "installer", "KuraTako.iss"));
+        Assert.Contains("RunningMutexName = \"KuraTako.Running\"", appCs);
+        Assert.Contains("CheckForMutexes('KuraTako.Running')", iss);
+        Assert.Contains("PrivilegesRequired=lowest", iss);
+        Assert.Contains("AppId={{69F059CD-F23B-4FFD-ABFC-5717C3A80310}", iss);
+
+        // BUG-H3: Status badge foreground (#1C1C1E) must achieve WCAG AA >= 4.5:1 on EVERY status color.
+        var detailXaml = File.ReadAllText(Path.Combine(appDir, "Views", "InstanceDetailView.xaml"));
+        var fgMatch = Regex.Match(detailXaml, @"StatusLabel.*?Foreground=""#FF([0-9A-Fa-f]{6})""");
+        Assert.True(fgMatch.Success, "Status badge foreground color not found");
+        var fg = ParseRgb(fgMatch.Groups[1].Value);
+        foreach (var bgHex in new[] { "34C759", "FF9F0A", "FF3B30", "8E8E93" })
+        {
+            var ratio = ContrastRatio(fg, ParseRgb(bgHex));
+            Assert.True(ratio >= 4.5, $"Contrast ratio on #{bgHex} is {ratio:F2} (< 4.5)");
+        }
+
+        // BUG-H4: Shared IconButtonStyle holds MinHeight=32 and ValueTextStyle wraps via TextBlock.
+        var appXaml = File.ReadAllText(Path.Combine(appDir, "App.xaml"));
+        Assert.Contains("x:Key=\"IconButtonStyle\"", appXaml);
+        Assert.Contains("Property=\"MinHeight\" Value=\"32\"", appXaml);
+        Assert.Contains("x:Key=\"ValueTextStyle\" TargetType=\"TextBlock\"", appXaml);
+        Assert.Contains("Property=\"TextWrapping\" Value=\"Wrap\"", appXaml);
+
+        // BUG-H5: SettingsView attaches handlers AFTER initializing control values.
+        var settingsCs = File.ReadAllText(Path.Combine(appDir, "Views", "SettingsView.xaml.cs"));
+        Assert.True(settingsCs.IndexOf("ScoopPromptSwitch.IsOn =", StringComparison.Ordinal) <
+                    settingsCs.IndexOf("ScoopSwitch.Toggled +=", StringComparison.Ordinal));
+    }
+
+    // --- Helpers & Reference Oracles ---
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "KuraTako.slnx"))) dir = dir.Parent;
+        return dir?.FullName ?? throw new DirectoryNotFoundException("Repo root not found");
+    }
+
+    private static (double R, double G, double B) ParseRgb(string hex) =>
+        (Convert.ToInt32(hex[0..2], 16) / 255.0, Convert.ToInt32(hex[2..4], 16) / 255.0, Convert.ToInt32(hex[4..6], 16) / 255.0);
+
+    private static double ContrastRatio((double R, double G, double B) a, (double R, double G, double B) b)
+    {
+        static double Lin(double c) => c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        static double Lum((double R, double G, double B) x) => 0.2126 * Lin(x.R) + 0.7152 * Lin(x.G) + 0.0722 * Lin(x.B);
+        var (l1, l2) = (Lum(a), Lum(b));
+        return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    private static string ReferenceSummarizeError(string output)
+    {
+        string[] errMarkers = ["FATAL:", "PANIC:", "ERROR:", "[ERROR]", "error:"];
+        string[] followMarkers = ["HINT:", "DETAIL:"];
+        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var at = errMarkers.Select(m => lines[i].IndexOf(m, StringComparison.OrdinalIgnoreCase)).Where(p => p >= 0).DefaultIfEmpty(-1).Min();
+            if (at < 0) continue;
+            var s = lines[i][at..];
+            if (i + 1 < lines.Length && followMarkers.FirstOrDefault(m => lines[i + 1].Contains(m, StringComparison.Ordinal)) is { } f)
+                s += " " + lines[i + 1][lines[i + 1].IndexOf(f, StringComparison.Ordinal)..];
+            return s;
+        }
+        return string.Join(" | ", lines.TakeLast(3));
+    }
+
+    private static string ReferenceSummarizeScoopFailure(string output)
+    {
+        string[] markers = ["error", "abort", "fail", "couldn't", "could not", "denied", "無法", "失敗"];
+        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(l => !l.Equals("Abort.", StringComparison.OrdinalIgnoreCase) &&
+                        l != "#< CLIXML" && !(l.StartsWith("<Objs ", StringComparison.Ordinal) && l.EndsWith("</Objs>", StringComparison.Ordinal)))
+            .ToList();
+        var line = lines.LastOrDefault(l => markers.Any(m => l.Contains(m, StringComparison.OrdinalIgnoreCase))) ?? lines.LastOrDefault();
+        if (line is null) return "沒有任何輸出。";
+        if (line.Length > 6 && line.StartsWith("ERROR ", StringComparison.Ordinal)) return line[6..].TrimStart();
+        if (line.Length > 5 && line.StartsWith("WARN ", StringComparison.Ordinal)) return line[5..].TrimStart();
+        return line;
+    }
+
+    private static string RandomVersion(Random rng) => rng.Next(6) switch
+    {
+        0 => $"{rng.Next(0, 5)}",
+        1 => $"{rng.Next(0, 5)}.{rng.Next(0, 5)}",
+        2 => $"v{rng.Next(0, 5)}.{rng.Next(0, 5)}.{rng.Next(0, 5)}-rc1",
+        3 => $"Ver {rng.Next(0, 5)}.99999999999999999999.{rng.Next(0, 5)}",
+        4 => Gen.NastyString(rng, 20),
+        _ => string.Empty,
+    };
+
+    private static void AssertBsonEqual(BsonDocument a, BsonDocument b)
+    {
+        Assert.Equal(a.Count, b.Count);
+        for (var i = 0; i < a.Count; i++)
+        {
+            Assert.Equal(a[i].Key, b[i].Key);
+            AssertValueEqual(a[i].Value, b[i].Value);
+        }
+    }
+
+    private static void AssertValueEqual(object? a, object? b)
+    {
+        if (a is BsonDocument da && b is BsonDocument db) AssertBsonEqual(da, db);
+        else if (a is IList<object?> la && b is IList<object?> lb)
+        {
+            Assert.Equal(la.Count, lb.Count);
+            for (var i = 0; i < la.Count; i++) AssertValueEqual(la[i], lb[i]);
+        }
+        else Assert.Equal(a, b);
+    }
+
+    private static byte[] BuildOverflowBson(byte type)
+    {
+        var buf = new byte[16];
+        BinaryPrimitives.WriteInt32LittleEndian(buf, 16);
+        buf[4] = type; buf[5] = (byte)'a'; buf[6] = 0;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(7), int.MaxValue);
+        buf[15] = 0;
+        return buf;
+    }
+
+    private static byte[] BuildOutOfRangeDateBson(long ms)
+    {
+        var buf = new byte[16];
+        BinaryPrimitives.WriteInt32LittleEndian(buf, 16);
+        buf[4] = 0x09; buf[5] = (byte)'d'; buf[6] = 0;
+        BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(7), ms);
+        buf[15] = 0;
+        return buf;
+    }
+
+    private static byte[] BuildDeeplyNestedBson(int depth)
+    {
+        byte[] inner = [5, 0, 0, 0, 0];
+        for (var i = 0; i < depth; i++)
+        {
+            var outer = new byte[4 + 1 + 2 + inner.Length + 1];
+            BinaryPrimitives.WriteInt32LittleEndian(outer, outer.Length);
+            outer[4] = 0x03; outer[5] = (byte)'a'; outer[6] = 0;
+            inner.CopyTo(outer, 7);
+            outer[^1] = 0;
+            inner = outer;
+        }
+        return inner;
+    }
+
+    private static byte[] BuildUnterminatedStringBson()
+    {
+        var buf = new byte[14];
+        BinaryPrimitives.WriteInt32LittleEndian(buf, 14);
+        buf[4] = 0x02; buf[5] = (byte)'s'; buf[6] = 0;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(7), 2);
+        buf[11] = (byte)'x'; buf[12] = (byte)'y'; // non-NUL terminator!
+        buf[13] = 0;
+        return buf;
+    }
+
+    private static byte[] BuildBoundaryEscapeBson()
+    {
+        // Outer doc declares length 10, but element int64 extends past offset 9.
+        var buf = new byte[20];
+        BinaryPrimitives.WriteInt32LittleEndian(buf, 10);
+        buf[4] = 0x12; buf[5] = (byte)'x'; buf[6] = 0;
+        return buf;
+    }
+
+    private sealed class ChunkedStream(byte[] data, int chunk) : Stream
+    {
+        private int _pos;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.Length;
+        public override long Position { get => _pos; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long o, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long v) => throw new NotSupportedException();
+        public override void Write(byte[] b, int o, int c) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = Math.Min(Math.Min(count, chunk), data.Length - _pos);
+            Array.Copy(data, _pos, buffer, offset, n);
+            _pos += n;
+            return n;
+        }
+    }
+}

@@ -4,6 +4,7 @@ using KuraTako.App.Platform;
 using KuraTako.App.ViewModels;
 using KuraTako.Core.Binaries;
 using KuraTako.Core.Models;
+using KuraTako.Core.Processes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -14,7 +15,9 @@ public sealed partial class InstanceDetailView : UserControl
     private readonly AppState _state;
     private readonly MainWindow _window;
     private readonly ObservableCollection<LogLine> _filtered = [];
+    private ScrollViewer? _logScroller;
     private bool _suppressToggles;
+    private bool _scrollPending;
 
     public InstanceDetailView(AppState state, MainWindow window, InstanceViewModel viewModel)
     {
@@ -28,6 +31,7 @@ public sealed partial class InstanceDetailView : UserControl
         AutoStartSwitch.IsOn = viewModel.AutoStart;
         LockConfigSwitch.IsOn = viewModel.LockCustomConfig;
         _suppressToggles = false;
+
         UpdateCliSection();
         var layout = state.Paths.InstanceLayout(viewModel.Id);
         ServerPathText.Text = viewModel.Instance.ServerBinaryPath;
@@ -35,31 +39,15 @@ public sealed partial class InstanceDetailView : UserControl
         ConfigPathText.Text = layout.ConfigFile(viewModel.Engine);
         LogList.ItemsSource = viewModel.Logs;
 
-        Loaded += (_, _) =>
-        {
-            ViewModel.Logs.CollectionChanged += OnLogsChanged;
-            ViewModel.PropertyChanged += OnViewModelChanged;
-            _state.PropertyChanged += OnStateChanged;
-        };
-        Unloaded += (_, _) =>
-        {
-            ViewModel.Logs.CollectionChanged -= OnLogsChanged;
-            ViewModel.PropertyChanged -= OnViewModelChanged;
-            _state.PropertyChanged -= OnStateChanged;
-        };
+        Loaded += (_, _) => { ViewModel.Logs.CollectionChanged += OnLogsChanged; ViewModel.PropertyChanged += OnViewModelChanged; _state.PropertyChanged += OnStateChanged; };
+        Unloaded += (_, _) => { ViewModel.Logs.CollectionChanged -= OnLogsChanged; ViewModel.PropertyChanged -= OnViewModelChanged; _state.PropertyChanged -= OnStateChanged; };
     }
 
-    private void OnViewModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(InstanceViewModel.HasCli)) UpdateCliSection();
-    }
+    public InstanceViewModel ViewModel { get; }
 
-    private void OnStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(AppState.IsScoopBusy)) UpdateCliSection();
-    }
+    private void OnViewModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) { if (e.PropertyName == nameof(InstanceViewModel.HasCli)) UpdateCliSection(); }
+    private void OnStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) { if (e.PropertyName == nameof(AppState.IsScoopBusy)) UpdateCliSection(); }
 
-    /// <summary>The CLI row, or for MongoDB without mongosh (the server ZIP has no shell) a way to install it.</summary>
     private void UpdateCliSection()
     {
         CliSection.Visibility = ViewModel.HasCli ? Visibility.Visible : Visibility.Collapsed;
@@ -75,86 +63,44 @@ public sealed partial class InstanceDetailView : UserControl
         CliMissingInfo.ActionButton = install;
     }
 
-    public InstanceViewModel ViewModel { get; }
-
     private async void OnStart(object sender, RoutedEventArgs e) => await _state.StartAsync(ViewModel);
-
     private async void OnStop(object sender, RoutedEventArgs e) => await _state.StopAsync(ViewModel);
-
     private async void OnRestart(object sender, RoutedEventArgs e) => await _state.RestartAsync(ViewModel);
-
     private async void OnTestConnection(object sender, RoutedEventArgs e) => await _state.TestConnectionAsync(ViewModel);
-
-    private void OnCopyUrl(object sender, RoutedEventArgs e)
-    {
-        Shell.CopyToClipboard(ViewModel.ConnectionUrl);
-        _state.Notify("已複製連線網址。");
-    }
-
-    private void OnCopyCli(object sender, RoutedEventArgs e)
-    {
-        if (ViewModel.CliCommand is not { } command) return;
-        Shell.CopyToClipboard(command);
-        _state.Notify("已複製 CLI 指令。");
-    }
+    private void OnCopyUrl(object sender, RoutedEventArgs e) { Shell.CopyToClipboard(ViewModel.ConnectionUrl); _state.Notify("已複製連線網址。"); }
+    private void OnCopyCli(object sender, RoutedEventArgs e) { if (ViewModel.CliCommand is { } c) { Shell.CopyToClipboard(c); _state.Notify("已複製 CLI 指令。"); } }
+    private void OnOpenFolder(object sender, RoutedEventArgs e) => Shell.OpenFolder(_state.Paths.InstanceLayout(ViewModel.Id).RootDirectory);
 
     private void OnOpenCli(object sender, RoutedEventArgs e)
     {
         if (ViewModel.CliCommand is not { } command) return;
-        try
-        {
-            Shell.OpenPowerShell(command, $"KuraTako · {ViewModel.Name}", _state.Settings.PreferredTerminal);
-        }
-        catch (InvalidOperationException ex)
-        {
-            _state.Notify(ex.Message, isError: true);
-        }
+        try { Shell.OpenPowerShell(command, $"KuraTako · {ViewModel.Name}", _state.Settings.PreferredTerminal); }
+        catch (InvalidOperationException ex) { _state.Notify(ex.Message, isError: true); }
     }
 
-    private void OnOpenFolder(object sender, RoutedEventArgs e) =>
-        Shell.OpenFolder(_state.Paths.InstanceLayout(ViewModel.Id).RootDirectory);
-
-    private void OnEditConfig(object sender, RoutedEventArgs e)
-    {
-        var config = _state.Paths.InstanceLayout(ViewModel.Id).ConfigFile(ViewModel.Engine);
-        if (File.Exists(config)) Shell.OpenTextFile(config);
-        else _state.Notify("設定檔尚未產生，請先啟動一次實例。", isError: true);
-    }
-
-    private void OnOpenLogFile(object sender, RoutedEventArgs e)
-    {
-        var log = _state.Paths.InstanceLayout(ViewModel.Id).ServiceLogFile;
-        if (File.Exists(log)) Shell.OpenTextFile(log);
-        else _state.Notify("目前還沒有日誌檔。", isError: true);
-    }
+    private void OnEditConfig(object sender, RoutedEventArgs e) => OpenExisting(_state.Paths.InstanceLayout(ViewModel.Id).ConfigFile(ViewModel.Engine), "設定檔尚未產生，請先啟動一次實例。");
+    private void OnOpenLogFile(object sender, RoutedEventArgs e) => OpenExisting(_state.Paths.InstanceLayout(ViewModel.Id).ServiceLogFile, "目前還沒有日誌檔。");
+    private void OpenExisting(string path, string missing) { if (File.Exists(path)) Shell.OpenTextFile(path); else _state.Notify(missing, isError: true); }
 
     private async void OnDelete(object sender, RoutedEventArgs e)
     {
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
-            Title = $"刪除「{ViewModel.Name}」？",
+            XamlRoot = XamlRoot, Title = $"刪除「{ViewModel.Name}」？",
             Content = "會停止服務並永久刪除此實例的資料、設定與日誌。此動作無法復原。",
-            PrimaryButtonText = "刪除",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
+            PrimaryButtonText = "刪除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
         };
-        if (await Dialogs.ShowAsync(dialog) != ContentDialogResult.Primary) return;
-        await _state.DeleteInstanceAsync(ViewModel);
+        if (await Dialogs.ShowAsync(dialog) == ContentDialogResult.Primary) await _state.DeleteInstanceAsync(ViewModel);
     }
 
     private void OnAutoStartToggled(object sender, RoutedEventArgs e)
     {
-        var on = AutoStartSwitch.IsOn;
-        if (_suppressToggles || on == ViewModel.AutoStart) return;
-        _state.UpdateOptions(ViewModel, o => o with { AutoStart = on });
+        if (!_suppressToggles && AutoStartSwitch.IsOn != ViewModel.AutoStart) _state.UpdateOptions(ViewModel, o => o with { AutoStart = AutoStartSwitch.IsOn });
     }
 
     private void OnLockConfigToggled(object sender, RoutedEventArgs e)
     {
-        var on = LockConfigSwitch.IsOn;
-        if (_suppressToggles || on == ViewModel.LockCustomConfig) return;
-        _state.UpdateOptions(ViewModel, o => o with { LockCustomConfig = on });
+        if (!_suppressToggles && LockConfigSwitch.IsOn != ViewModel.LockCustomConfig) _state.UpdateOptions(ViewModel, o => o with { LockCustomConfig = LockConfigSwitch.IsOn });
     }
 
     private void OnTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -165,19 +111,12 @@ public sealed partial class InstanceDetailView : UserControl
         if (showLogs) ScrollToEnd();
     }
 
-    private void OnClearLogs(object sender, RoutedEventArgs e)
-    {
-        _state.ClearLogs(ViewModel);
-        _filtered.Clear();
-    }
+    private void OnClearLogs(object sender, RoutedEventArgs e) { _state.ClearLogs(ViewModel); _filtered.Clear(); }
 
     private void OnFilterChanged(object sender, TextChangedEventArgs e)
     {
         var filter = FilterBox.Text.Trim();
-        if (filter.Length == 0)
-        {
-            LogList.ItemsSource = ViewModel.Logs;
-        }
+        if (filter.Length == 0) LogList.ItemsSource = ViewModel.Logs;
         else
         {
             _filtered.Clear();
@@ -190,37 +129,31 @@ public sealed partial class InstanceDetailView : UserControl
     private void OnLogsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         var filter = FilterBox.Text.Trim();
-        if (filter.Length > 0 && e.Action == NotifyCollectionChangedAction.Add && e.NewItems is not null)
+        if (filter.Length > 0)
         {
-            foreach (var line in e.NewItems.OfType<LogLine>().Where(l => l.Text.Contains(filter, StringComparison.OrdinalIgnoreCase)))
-                _filtered.Add(line);
+            if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems is not null)
+            {
+                foreach (var line in e.NewItems.OfType<LogLine>().Where(l => l.Text.Contains(filter, StringComparison.OrdinalIgnoreCase)))
+                    _filtered.Add(line);
+                while (_filtered.Count > InstanceProcessManager.MaxBufferedLines) _filtered.RemoveAt(0);
+            }
+            else if (e.Action == NotifyCollectionChangedAction.Remove && e.OldItems is not null)
+                foreach (var line in e.OldItems.OfType<LogLine>()) _filtered.Remove(line);
+            else if (e.Action == NotifyCollectionChangedAction.Reset)
+                _filtered.Clear();
         }
         if (e.Action == NotifyCollectionChangedAction.Add) ScrollToEnd();
     }
 
-    /// <summary>
-    /// Scrolls the log to the bottom after layout, once the new rows have been measured.
-    /// </summary>
     private void ScrollToEnd()
     {
-        if (FollowCheck.IsChecked != true || LogsPanel.Visibility != Visibility.Visible) return;
+        if (_scrollPending || FollowCheck.IsChecked != true || LogsPanel.Visibility != Visibility.Visible) return;
+        _scrollPending = true;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            _logScroller ??= FindDescendant<ScrollViewer>(LogList);
+            _scrollPending = false;
+            _logScroller ??= Ui.FindDescendant<ScrollViewer>(LogList);
             _logScroller?.ChangeView(null, _logScroller.ExtentHeight, null, disableAnimation: true);
         });
-    }
-
-    private ScrollViewer? _logScroller;
-
-    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
-            if (child is T match) return match;
-            if (FindDescendant<T>(child) is { } nested) return nested;
-        }
-        return null;
     }
 }

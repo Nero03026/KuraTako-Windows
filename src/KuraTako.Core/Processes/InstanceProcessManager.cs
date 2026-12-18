@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Unicode;
 using KuraTako.Core.Engines;
 using KuraTako.Core.Models;
 using KuraTako.Core.Networking;
@@ -8,10 +10,6 @@ using KuraTako.Core.Storage;
 
 namespace KuraTako.Core.Processes;
 
-/// <summary>
-/// Starts, stops and adopts database server processes, and keeps each instance's log
-/// (<c>logs\service.log</c> plus an in-memory tail). Thread-safe; events are raised on thread-pool threads.
-/// </summary>
 public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
 {
     public const int MaxBufferedLines = 600;
@@ -24,125 +22,117 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
 
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Tracked> _processes = [];
+    private readonly HashSet<Guid> _starting = [];
     private readonly Dictionary<Guid, InstanceLog> _logs = [];
 
-    /// <summary>New log lines for an instance.</summary>
     public event Action<Guid, IReadOnlyList<string>>? LogsAppended;
-
-    /// <summary>A running server exited without <see cref="StopAsync"/> being called (crash or external kill).</summary>
     public event Action<Guid, int>? ProcessExitedUnexpectedly;
 
-    public bool IsActive(Guid id)
-    {
-        lock (_gate) return _processes.TryGetValue(id, out var t) && !HasExited(t.Process);
-    }
+    public bool IsActive(Guid id) { lock (_gate) return _processes.TryGetValue(id, out var t) && !HasExited(t.Process); }
+    public int? ProcessId(Guid id) { lock (_gate) return _processes.TryGetValue(id, out var t) && !HasExited(t.Process) ? t.Process.Id : null; }
 
-    public int? ProcessId(Guid id)
-    {
-        lock (_gate) return _processes.TryGetValue(id, out var t) && !HasExited(t.Process) ? t.Process.Id : null;
-    }
-
-    // MARK: - Start
-
-    /// <summary>Port check → first-run initialization → config → launch → wait until the port accepts connections.</summary>
-    /// <returns>The server's PID.</returns>
-    /// <exception cref="EngineException">Any failure, with a user-facing message.</exception>
     public async Task<int> StartAsync(DatabaseInstance instance, InstanceDirectoryLayout layout, CancellationToken cancellationToken = default)
     {
         if (!PortScanner.IsValidPort(instance.Port)) throw EngineException.InvalidPort(instance.Port);
-        if (IsActive(instance.Id)) return ProcessId(instance.Id) ?? 0;
-        layout.EnsureDirectoriesExist();
-        RotateLogIfLarge(instance.Id, layout);
+        lock (_gate)
+        {
+            if (_processes.TryGetValue(instance.Id, out var existing) && !HasExited(existing.Process)) return existing.Process.Id;
+            if (!_starting.Add(instance.Id)) throw EngineException.ProcessExited(instance.Name, -1);
+        }
 
-        if (!PortScanner.IsPortAvailable(instance.Port))
-            throw EngineException.PortConflict(instance.Port, portOwners?.DescribeListener(instance.Port));
-
-        var driver = EngineDriver.For(instance.Engine);
-        if (!driver.IsInitialized(layout)) await InitializeAsync(driver, instance, layout, cancellationToken).ConfigureAwait(false);
-
-        if (!instance.Options.LockCustomConfig || !File.Exists(layout.ConfigFile(instance.Engine)))
-            driver.WriteConfig(instance, layout);
-
-        var spec = driver.LaunchCommand(instance, layout);
-        Append(instance.Id, layout, [$"{Prefix} 啟動命令：{spec.DisplayText}"]);
-
-        var process = new Process { StartInfo = ProcessRunner.CreateStartInfo(spec), EnableRaisingEvents = true };
-        var tracked = new Tracked(process, owned: true);
-        process.Exited += (_, _) => OnExited(instance.Id, layout, tracked);
-
+        Tracked? tracked = null;
         try
         {
-            process.Start();
-        }
-        catch (System.ComponentModel.Win32Exception e)
-        {
-            process.Dispose();
-            throw new EngineException(EngineErrorKind.BinaryNotFound, $"無法啟動 {spec.ExecutablePath}：{e.Message}", e);
-        }
-        void OnLine(string line) => Append(instance.Id, layout, [line]);
-        tracked.OutputPumps = Task.WhenAll(
-            ConsoleText.PumpLinesAsync(process.StandardOutput.BaseStream, OnLine),
-            ConsoleText.PumpLinesAsync(process.StandardError.BaseStream, OnLine));
-        lock (_gate) _processes[instance.Id] = tracked;
-        var pid = process.Id;
-        TryWritePid(layout, pid);
+            layout.EnsureDirectoriesExist();
+            RotateLogIfLarge(instance.Id, layout);
+            if (!PortScanner.IsPortAvailable(instance.Port))
+                throw EngineException.PortConflict(instance.Port, portOwners?.DescribeListener(instance.Port));
 
-        var deadline = Stopwatch.StartNew();
-        var delay = TimeSpan.FromMilliseconds(50);
-        while (deadline.Elapsed < StartupTimeout)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (HasExited(process))
+            var driver = EngineDriver.For(instance.Engine);
+            if (!driver.IsInitialized(layout)) await InitializeAsync(driver, instance, layout, cancellationToken).ConfigureAwait(false);
+            if (!instance.Options.LockCustomConfig || !File.Exists(layout.ConfigFile(instance.Engine))) driver.WriteConfig(instance, layout);
+
+            var spec = driver.LaunchCommand(instance, layout);
+            Append(instance.Id, layout, [$"{Prefix} 啟動命令：{spec.DisplayText}"]);
+
+            var process = new Process { StartInfo = ProcessRunner.CreateStartInfo(spec), EnableRaisingEvents = true };
+            tracked = new Tracked(process);
+            var local = tracked;
+            process.Exited += (_, _) => _ = Task.Run(() => OnExitedAsync(instance.Id, layout, local));
+
+            try { process.Start(); }
+            catch (System.ComponentModel.Win32Exception e) { process.Dispose(); tracked = null; throw new EngineException(EngineErrorKind.BinaryNotFound, $"無法啟動 {spec.ExecutablePath}：{e.Message}", e); }
+
+            void OnBatch(IReadOnlyList<string> lines) => Append(instance.Id, layout, lines.ToArray());
+            tracked.OutputPumps = Task.WhenAll(
+                ConsoleText.PumpLineBatchesAsync(process.StandardOutput.BaseStream, OnBatch),
+                ConsoleText.PumpLineBatchesAsync(process.StandardError.BaseStream, OnBatch));
+            lock (_gate) _processes[instance.Id] = tracked;
+            var pid = process.Id;
+            TryDo(() => AtomicFile.WriteAllText(layout.PidFile, pid.ToString(CultureInfo.InvariantCulture)));
+
+            var deadline = Stopwatch.StartNew();
+            var delay = TimeSpan.FromMilliseconds(50);
+            while (deadline.Elapsed < StartupTimeout)
             {
-                await ProcessRunner.DrainAsync(tracked.OutputPumps).ConfigureAwait(false);
-                var code = SafeExitCode(process);
-                Forget(instance.Id, layout, tracked);
-                throw EngineException.ProcessExited(instance.Name, code);
-            }
-            if (await driver.HealthCheckAsync(instance, cancellationToken).ConfigureAwait(false))
-            {
-                if (await driver.PostStartAsync(instance, cancellationToken).ConfigureAwait(false) is { } note)
-                    Append(instance.Id, layout, [$"{Prefix} {note}"]);
-                lock (_gate)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (HasExited(process))
                 {
-                    if (_processes.TryGetValue(instance.Id, out var current) && current == tracked) tracked.Ready = true;
+                    await ProcessRunner.DrainAsync(tracked.OutputPumps).ConfigureAwait(false);
+                    var code = SafeExitCode(process);
+                    Forget(instance.Id, layout, tracked); tracked = null;
+                    throw EngineException.ProcessExited(instance.Name, code);
                 }
-                if (!tracked.Ready || HasExited(process))
-                    throw EngineException.ProcessExited(instance.Name, SafeExitCode(process));
-                Append(instance.Id, layout, [$"{Prefix} 服務已就緒（PID {pid}，Port {instance.Port}）。"]);
-                return pid;
+                if (await driver.HealthCheckAsync(instance, cancellationToken).ConfigureAwait(false))
+                {
+                    if (await driver.PostStartAsync(instance, cancellationToken).ConfigureAwait(false) is { } note) Append(instance.Id, layout, [$"{Prefix} {note}"]);
+                    bool ready;
+                    lock (_gate) { ready = _processes.TryGetValue(instance.Id, out var cur) && cur == tracked && !tracked.StopRequested; if (ready) tracked.Ready = true; }
+                    if (!ready || HasExited(process))
+                    {
+                        var code = SafeExitCode(process);
+                        await CleanupStartedAsync(instance.Id, layout, tracked).ConfigureAwait(false); tracked = null;
+                        throw EngineException.ProcessExited(instance.Name, code);
+                    }
+                    Append(instance.Id, layout, [$"{Prefix} 服務已就緒（PID {pid}，Port {instance.Port}）。"]);
+                    tracked = null;
+                    return pid;
+                }
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                delay = TimeSpan.FromMilliseconds(Math.Min(500, delay.TotalMilliseconds * 2));
             }
-            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-            delay = TimeSpan.FromMilliseconds(Math.Min(500, delay.TotalMilliseconds * 2));
-        }
 
-        Append(instance.Id, layout, [$"{Prefix} 等待 {StartupTimeout.TotalSeconds:0} 秒仍未就緒，已終止行程。"]);
-        ProcessRunner.KillTree(process);
-        await ProcessRunner.DrainAsync(tracked.OutputPumps).ConfigureAwait(false);
-        Forget(instance.Id, layout, tracked);
-        throw EngineException.StartupTimeout(instance.Name);
+            Append(instance.Id, layout, [$"{Prefix} 等待 {StartupTimeout.TotalSeconds:0} 秒仍未就緒，已終止行程。"]);
+            await CleanupStartedAsync(instance.Id, layout, tracked).ConfigureAwait(false); tracked = null;
+            throw EngineException.StartupTimeout(instance.Name);
+        }
+        catch (OperationCanceledException) when (tracked is not null)
+        {
+            await CleanupStartedAsync(instance.Id, layout, tracked).ConfigureAwait(false);
+            throw;
+        }
+        finally { lock (_gate) _starting.Remove(instance.Id); }
     }
 
-    private async Task InitializeAsync(EngineDriver driver, DatabaseInstance instance, InstanceDirectoryLayout layout, CancellationToken cancellationToken)
+    private async Task CleanupStartedAsync(Guid id, InstanceDirectoryLayout layout, Tracked tracked)
+    {
+        ProcessRunner.KillTree(tracked.Process);
+        await ProcessRunner.DrainAsync(tracked.OutputPumps).ConfigureAwait(false);
+        Forget(id, layout, tracked);
+    }
+
+    private async Task InitializeAsync(EngineDriver driver, DatabaseInstance instance, InstanceDirectoryLayout layout, CancellationToken ct)
     {
         var command = driver.InitializeCommand(instance, layout);
         if (command is null) return;
-
         Append(instance.Id, layout, [$"{Prefix} 首次啟動，正在初始化 {instance.Engine.DisplayName()} 資料目錄…", $"{Prefix} {command.DisplayText}"]);
-        // A failed earlier attempt can leave partial files behind; every initializer requires an empty directory.
         if (Directory.Exists(layout.DataDirectory)) Directory.Delete(layout.DataDirectory, recursive: true);
         if (instance.Engine != DatabaseEngineType.MariaDb) Directory.CreateDirectory(layout.DataDirectory);
 
         ProcessResult result;
-        try
-        {
-            result = await ProcessRunner.RunAsync(command, InitializationTimeout, cancellationToken).ConfigureAwait(false);
-        }
-        catch (System.ComponentModel.Win32Exception e)
-        {
-            throw EngineException.InitializationFailed(e.Message);
-        }
-        Append(instance.Id, layout, SplitLines(result.Output));
+        try { result = await ProcessRunner.RunAsync(command, InitializationTimeout, ct).ConfigureAwait(false); }
+        catch (System.ComponentModel.Win32Exception e) { throw EngineException.InitializationFailed(e.Message); }
+        Append(instance.Id, layout, result.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(AnsiText.Strip).ToList());
 
         if (!result.Succeeded || !driver.IsInitialized(layout))
         {
@@ -155,33 +145,22 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
         Append(instance.Id, layout, [$"{Prefix} 資料目錄初始化完成。"]);
     }
 
-    // MARK: - Stop
-
-    /// <summary>
-    /// Engine-specific graceful shutdown, then up to <see cref="StopTimeout"/> to exit, then kill the process tree.
-    /// A PID from <c>run.pid</c> is only acted on if it still runs this instance's server executable.
-    /// </summary>
     public async Task StopAsync(DatabaseInstance instance, InstanceDirectoryLayout layout, CancellationToken cancellationToken = default)
     {
         Tracked? tracked;
-        lock (_gate)
-        {
-            _processes.TryGetValue(instance.Id, out tracked);
-            if (tracked is not null) tracked.StopRequested = true;
-        }
+        lock (_gate) { _processes.TryGetValue(instance.Id, out tracked); if (tracked is not null) tracked.StopRequested = true; }
 
         var process = tracked?.Process ?? OpenVerified(ReadPid(layout), instance);
         if (process is null || HasExited(process))
         {
             if (tracked is not null) Forget(instance.Id, layout, tracked);
-            TryDelete(layout.PidFile);
+            TryDo(() => File.Delete(layout.PidFile));
             return;
         }
 
         var pid = process.Id;
         Append(instance.Id, layout, [$"{Prefix} 正在停止服務（PID {pid}）…"]);
-        var method = await EngineDriver.For(instance.Engine)
-            .RequestGracefulStopAsync(instance, layout, pid, cancellationToken).ConfigureAwait(false);
+        var method = await EngineDriver.For(instance.Engine).RequestGracefulStopAsync(instance, layout, pid, cancellationToken).ConfigureAwait(false);
         var requested = method is not null;
         if (requested) Append(instance.Id, layout, [$"{Prefix} 已送出關閉要求（{method}）。"]);
 
@@ -189,74 +168,41 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
         {
             Append(instance.Id, layout, [requested
                 ? $"{Prefix} 等待 {StopTimeout.TotalSeconds:0} 秒仍未結束，強制終止行程。"
-                : instance.Engine == DatabaseEngineType.Memcached
-                    ? $"{Prefix} Memcached 不寫入磁碟，直接結束行程。"
-                    : $"{Prefix} 無法送出關閉要求，強制終止行程。"]);
+                : instance.Engine == DatabaseEngineType.Memcached ? $"{Prefix} Memcached 不寫入磁碟，直接結束行程。" : $"{Prefix} 無法送出關閉要求，強制終止行程。"]);
             ProcessRunner.KillTree(process);
             await WaitForExitAsync(process, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         }
         if (tracked is not null) await ProcessRunner.DrainAsync(tracked.OutputPumps).ConfigureAwait(false);
 
         Append(instance.Id, layout, [$"{Prefix} 服務已停止。"]);
-        if (tracked is not null) Forget(instance.Id, layout, tracked);
-        else process.Dispose();
-        TryDelete(layout.PidFile);
+        if (tracked is not null) Forget(instance.Id, layout, tracked); else process.Dispose();
+        TryDo(() => File.Delete(layout.PidFile));
         CloseLogWriter(instance.Id);
     }
 
-    // MARK: - Adoption
-
-    /// <summary>
-    /// After an app restart: adopts a server left running (quit behavior "keep running") if <c>run.pid</c>
-    /// names a live process whose executable is exactly this instance's server binary. Its output can no
-    /// longer be captured, but exits are still reported.
-    /// </summary>
     public int? Adopt(DatabaseInstance instance, InstanceDirectoryLayout layout)
     {
         if (ProcessId(instance.Id) is { } existing) return existing;
         var process = OpenVerified(ReadPid(layout), instance);
         if (process is null) return null;
 
-        var tracked = new Tracked(process, owned: false) { Ready = true };
-        try
-        {
-            process.EnableRaisingEvents = true;
-            process.Exited += (_, _) => OnExited(instance.Id, layout, tracked);
-        }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            process.Dispose();
-            return null;
-        }
+        var tracked = new Tracked(process) { Ready = true };
+        try { process.EnableRaisingEvents = true; process.Exited += (_, _) => _ = Task.Run(() => OnExitedAsync(instance.Id, layout, tracked)); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { process.Dispose(); return null; }
+
         lock (_gate) _processes[instance.Id] = tracked;
-        if (HasExited(process))
-        {
-            Forget(instance.Id, layout, tracked);
-            return null;
-        }
+        if (HasExited(process)) { Forget(instance.Id, layout, tracked); return null; }
         Append(instance.Id, layout, [$"{Prefix} 已接管仍在執行的服務（PID {process.Id}）。之後的伺服器輸出不會出現在此日誌。"]);
         return process.Id;
     }
 
-    /// <summary>True if <paramref name="actualPath"/> is the instance's server binary (full path, case-insensitive on Windows).</summary>
     public static bool MatchesServerBinary(string actualPath, DatabaseInstance instance)
     {
-        try
-        {
-            return string.Equals(Path.GetFullPath(actualPath), Path.GetFullPath(instance.ServerBinaryPath), PathSafety.PathComparison);
-        }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
+        try { return string.Equals(Path.GetFullPath(actualPath), Path.GetFullPath(instance.ServerBinaryPath), PathSafety.PathComparison); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
-    // MARK: - Logs
-
-    public IReadOnlyList<string> Logs(Guid id, InstanceDirectoryLayout layout)
-    {
-        lock (_gate) return LogFor(id, layout).Buffer.ToList();
-    }
+    public IReadOnlyList<string> Logs(Guid id, InstanceDirectoryLayout layout) { lock (_gate) return LogFor(id, layout).Buffer.ToList(); }
 
     public void ClearLogs(Guid id, InstanceDirectoryLayout layout)
     {
@@ -264,10 +210,8 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
         {
             var log = LogFor(id, layout);
             log.Buffer.Clear();
-            log.Writer?.Dispose();
-            log.Writer = null;
-            try { File.WriteAllText(layout.ServiceLogFile, string.Empty); }
-            catch (IOException) { }
+            log.CloseWriter();
+            TryDo(() => File.WriteAllText(layout.ServiceLogFile, string.Empty));
         }
     }
 
@@ -280,15 +224,15 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
             log.Buffer.AddRange(lines);
             try
             {
-                log.Writer ??= OpenLogWriter(layout.ServiceLogFile);
-                foreach (var line in lines) log.Writer.WriteLine(line);
+                if (log.Writer is null)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(layout.ServiceLogFile)!);
+                    log.Writer = new StreamWriter(new FileStream(layout.ServiceLogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete), AtomicFile.Utf8NoBom);
+                }
+                for (var i = 0; i < lines.Count; i++) log.Writer.WriteLine(lines[i]);
                 log.Writer.Flush();
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                log.Writer?.Dispose();
-                log.Writer = null;
-            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.CloseWriter(); }
         }
         LogsAppended?.Invoke(id, lines);
     }
@@ -298,168 +242,128 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
         if (_logs.TryGetValue(id, out var log)) return log;
         log = new InstanceLog(new RingBuffer<string>(MaxBufferedLines));
         log.Buffer.AddRange(ReadTail(layout.ServiceLogFile, MaxBufferedLines));
-        _logs[id] = log;
-        return log;
+        return _logs[id] = log;
     }
 
-    private void CloseLogWriter(Guid id)
+    private void CloseLogWriter(Guid id) { lock (_gate) if (_logs.TryGetValue(id, out var log)) log.CloseWriter(); }
+
+    private void RotateLogIfLarge(Guid id, InstanceDirectoryLayout layout) => TryDo(() =>
     {
-        lock (_gate)
-        {
-            if (!_logs.TryGetValue(id, out var log)) return;
-            log.Writer?.Dispose();
-            log.Writer = null;
-        }
-    }
+        var info = new FileInfo(layout.ServiceLogFile);
+        if (!info.Exists || info.Length < MaxLogBytesBeforeRotation) return;
+        CloseLogWriter(id);
+        File.Move(layout.ServiceLogFile, Path.Combine(layout.LogsDirectory, "service.1.log"), overwrite: true);
+    });
 
-    private void RotateLogIfLarge(Guid id, InstanceDirectoryLayout layout)
-    {
-        try
-        {
-            var info = new FileInfo(layout.ServiceLogFile);
-            if (!info.Exists || info.Length < MaxLogBytesBeforeRotation) return;
-            CloseLogWriter(id);
-            File.Move(layout.ServiceLogFile, Path.Combine(layout.LogsDirectory, "service.1.log"), overwrite: true);
-        }
-        catch (IOException) { }
-    }
-
-    private static StreamWriter OpenLogWriter(string path)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-        return new StreamWriter(stream, AtomicFile.Utf8NoBom);
-    }
-
-    /// <summary>Last <paramref name="maxLines"/> lines of a log file without reading all of it.</summary>
+    /// <summary>Reads the last <paramref name="maxLines"/> lines via adaptive tail window and reverse byte scan.</summary>
     public static List<string> ReadTail(string path, int maxLines, int maxBytes = 256 * 1024)
     {
+        if (maxLines <= 0 || maxBytes <= 0 || !File.Exists(path)) return [];
         try
         {
-            if (!File.Exists(path)) return [];
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var skipFirst = false;
-            if (stream.Length > maxBytes)
+            if (stream.Length == 0) return [];
+            var cap = (int)Math.Min(stream.Length, maxBytes);
+            var window = Math.Min(cap, Math.Max(4096, Math.Min(maxLines, 4096) * 96));
+            while (true)
             {
-                stream.Seek(-maxBytes, SeekOrigin.End);
-                skipFirst = true; // probably starts mid-line
+                var lines = ReadTailWindow(stream, window, maxLines, stream.Length > window);
+                if (lines.Count >= maxLines || window >= cap) return lines;
+                window = Math.Min(cap, window * 4);
             }
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            var lines = SplitLines(reader.ReadToEnd());
-            if (skipFirst && lines.Count > 0) lines.RemoveAt(0);
-            return lines.Count > maxLines ? lines.GetRange(lines.Count - maxLines, maxLines) : lines;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
-    // MARK: - Internals
-
-    private void OnExited(Guid id, InstanceDirectoryLayout layout, Tracked tracked)
+    private static List<string> ReadTailWindow(FileStream stream, int toRead, int maxLines, bool skipFirst)
     {
-        // Let the output pumps drain, so the last lines (often the crash reason) are logged before the event.
-        ProcessRunner.DrainAsync(tracked.OutputPumps).GetAwaiter().GetResult();
-        bool report;
-        lock (_gate)
+        var rented = ArrayPool<byte>.Shared.Rent(toRead);
+        try
         {
-            if (!_processes.TryGetValue(id, out var current) || current != tracked) return;
-            report = tracked.Ready && !tracked.StopRequested;
+            stream.Seek(-toRead, SeekOrigin.End);
+            var filled = 0;
+            while (filled < toRead) { var n = stream.Read(rented, filled, toRead - filled); if (n == 0) break; filled += n; }
+            var span = rented.AsSpan(0, filled);
+            if (!skipFirst && span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF) span = span[3..];
+            var fastUtf8 = span.IndexOf((byte)0x1B) < 0 && Utf8.IsValid(span);
+            var lines = new List<string>(Math.Min(maxLines, 64));
+            for (var pos = span.Length; pos > 0 && lines.Count < maxLines;)
+            {
+                var nl = span[..pos].LastIndexOfAny((byte)'\r', (byte)'\n');
+                var start = nl + 1;
+                if (nl < 0 && skipFirst && lines.Count > 0) break;
+                if (pos > start)
+                {
+                    var line = fastUtf8 ? Encoding.UTF8.GetString(span[start..pos]) : ConsoleText.DecodeLine(span[start..pos]);
+                    if (line.Length > 0) lines.Add(line);
+                }
+                pos = nl;
+            }
+            lines.Reverse();
+            return lines;
         }
+        finally { ArrayPool<byte>.Shared.Return(rented); }
+    }
+
+    private async Task OnExitedAsync(Guid id, InstanceDirectoryLayout layout, Tracked tracked)
+    {
+        await ProcessRunner.DrainAsync(tracked.OutputPumps).ConfigureAwait(false);
+        bool report;
+        lock (_gate) { if (!_processes.TryGetValue(id, out var cur) || cur != tracked) return; report = tracked.Ready && !tracked.StopRequested; }
         if (!report) return;
         var code = SafeExitCode(tracked.Process);
         Append(id, layout, [$"{Prefix} 服務行程已結束（exit code {code}）。"]);
         Forget(id, layout, tracked);
-        TryDelete(layout.PidFile);
+        TryDo(() => File.Delete(layout.PidFile));
         CloseLogWriter(id);
         ProcessExitedUnexpectedly?.Invoke(id, code);
     }
 
     private void Forget(Guid id, InstanceDirectoryLayout layout, Tracked tracked)
     {
-        lock (_gate)
-        {
-            if (_processes.TryGetValue(id, out var current) && current == tracked) _processes.Remove(id);
-        }
-        if (HasExited(tracked.Process)) TryDelete(layout.PidFile);
+        lock (_gate) { if (_processes.TryGetValue(id, out var cur) && cur == tracked) _processes.Remove(id); }
+        if (HasExited(tracked.Process)) TryDo(() => File.Delete(layout.PidFile));
         tracked.Process.Dispose();
     }
 
     private static Process? OpenVerified(int? pid, DatabaseInstance instance)
     {
         if (pid is not > 0) return null;
-        Process? process = null;
+        Process? p = null;
         try
         {
-            process = Process.GetProcessById(pid.Value);
-            if (process.HasExited) { process.Dispose(); return null; }
-            var path = process.MainModule?.FileName;
-            if (path is not null && MatchesServerBinary(path, instance)) return process;
+            p = Process.GetProcessById(pid.Value);
+            if (!p.HasExited && p.MainModule?.FileName is { } path && MatchesServerBinary(path, instance)) return p;
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
-        process?.Dispose();
+        p?.Dispose();
         return null;
     }
 
     public static int? ReadPid(InstanceDirectoryLayout layout)
     {
-        try
-        {
-            return File.Exists(layout.PidFile) && int.TryParse(File.ReadAllText(layout.PidFile).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ? pid : null;
-        }
-        catch (IOException)
-        {
-            return null;
-        }
+        try { return File.Exists(layout.PidFile) && int.TryParse(File.ReadAllText(layout.PidFile).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ? pid : null; }
+        catch (IOException) { return null; }
     }
 
-    private static void TryWritePid(InstanceDirectoryLayout layout, int pid)
-    {
-        try { AtomicFile.WriteAllText(layout.PidFile, pid.ToString(CultureInfo.InvariantCulture)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try { File.Delete(path); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-    }
-
-    private static bool HasExited(Process process)
-    {
-        try { return process.HasExited; }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return true; }
-    }
-
-    private static int SafeExitCode(Process process)
-    {
-        try { return process.ExitCode; }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return -1; }
-    }
+    private static void TryDo(Action action) { try { action(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+    private static bool HasExited(Process p) { try { return p.HasExited; } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return true; } }
+    private static int SafeExitCode(Process p) { try { return p.ExitCode; } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return -1; } }
 
     private static async Task<bool> WaitForExitAsync(Process process, TimeSpan timeout)
     {
-        var watch = Stopwatch.StartNew();
-        while (!HasExited(process))
-        {
-            if (watch.Elapsed >= timeout) return false;
-            await Task.Delay(100).ConfigureAwait(false);
-        }
-        return true;
+        if (HasExited(process)) return true;
+        using var cts = new CancellationTokenSource(timeout);
+        try { await process.WaitForExitAsync(cts.Token).ConfigureAwait(false); return true; }
+        catch (OperationCanceledException) { return HasExited(process); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return true; }
     }
 
-    private static List<string> SplitLines(string text) =>
-        text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(AnsiText.Strip).ToList();
-
-    private sealed class Tracked(Process process, bool owned)
+    private sealed class Tracked(Process process)
     {
         public Process Process { get; } = process;
-        /// <summary>True if we launched it (and capture its output); false if adopted from run.pid.</summary>
-        public bool Owned { get; } = owned;
         public bool Ready { get; set; }
         public bool StopRequested { get; set; }
-        /// <summary>Completes when stdout and stderr reach EOF; already complete for adopted processes.</summary>
         public Task OutputPumps { get; set; } = Task.CompletedTask;
     }
 
@@ -467,5 +371,6 @@ public sealed class InstanceProcessManager(IPortOwnerLookup? portOwners = null)
     {
         public RingBuffer<string> Buffer { get; } = buffer;
         public StreamWriter? Writer { get; set; }
+        public void CloseWriter() { Writer?.Dispose(); Writer = null; }
     }
 }
