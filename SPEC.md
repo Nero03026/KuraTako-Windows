@@ -43,8 +43,12 @@
      - 缺少 Git 時以 Scoop 一併安裝（`scoop update` 與新增 bucket 都需要）；`versions`、`extras` 等 bucket 在安裝前自動加入。
      - 一次只執行一項安裝，逾時 30 分鐘；取消或關閉 App 會結束整個行程樹，Scoop 下次安裝時會自行清除未完成的部分。完成後重新掃描執行檔並更新各實例的 CLI 指令。
      - 測試：指令產生與失敗摘要有單元測試，另有四個僅在 Windows 執行的測試讓腳本實際跑在假的 `scoop.ps1` 上（含中文輸出、`Write-Host`／錯誤記錄轉成文字、終止錯誤）。真正的官方安裝程式不在測試中執行，因為它會修改使用者的 `PATH`。
+   - **移除版本** ✅（`BinaryRemoval`）：版本中心每個版本旁有移除按鈕，依來源決定做法；仍被實例使用時（實例的執行檔路徑在受影響的資料夾內）只列出這些實例，不能移除。
+     - 使用者 Scoop 的套件：`scoop uninstall <套件>`，與安裝共用同一個作業卡片（逐行輸出、取消、逾時）。Scoop 一次移除套件的所有版本，確認對話框會列出版本；`persist` 資料保留。套件名稱只接受 `[A-Za-z0-9._-]`（第一個字元為英數字），避免被當成 Scoop 的參數或 PowerShell 程式碼。全域 Scoop 需要系統管理員權限，不提供移除。
+     - KuraTako 下載的版本：刪除 `bin` 內該版本的資料夾（必須在 `bin` 之內）。
+     - 自訂資料夾：只從清單移除，不刪除檔案。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
-2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。仍被實例使用的版本不能移除。
+2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。移除只會從清單拿掉，不刪除檔案；仍被實例使用的版本不能移除。
    - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。
    - MySQL 與 MariaDB 都有 `mysqld.exe`：有可用的 `--version` 輸出時以是否含 `MariaDB` 判斷，否則看是否有 `mariadbd.exe` / `mariadb.exe` 或資料夾名稱。
 3. **遠端 manifest** 🔲：沿用 macOS 版 JSON 結構 ✅（`RemoteManifest` 可直接解析），Windows 使用獨立的 manifest URL，`arch` 為 `x64` / `arm64`，封裝格式為 `.zip`。`requiresRosetta` 欄位接受但忽略。已能掃描 `bin\<engine>\<version>\` ✅，下載與解壓縮尚未實作。
@@ -82,6 +86,7 @@
 - **接管驗證** ✅：依 `run.pid` 找到行程後，以 `Process.MainModule.FileName` 完整比對實例的伺服器執行檔路徑（不分大小寫），避免 PID 被重複使用時誤接管。接管的行程無法再擷取輸出，日誌會註明。
 - **Port 偵測** ✅：`IPGlobalProperties.GetActiveTcpListeners()` 加上獨佔繫結測試；衝突時以 `GetExtendedTcpTable`（iphlpapi，App 專案）查出佔用的程式名稱與 PID，取代 macOS 的 `lsof`。
 - **資源監控** ✅：每 3 秒讀取 `Process.WorkingSet64`。
+- **偵測異常結束** ✅：`Process.Exited` 要等行程完全消失才觸發，而被結束的 Redis for Windows 會先設定結束代碼、再花一分鐘以上才真正消失（檔案也一直被鎖住）。資源監控每 3 秒呼叫 `InstanceProcessManager.PollExits()` 讀取 `HasExited`（看的是結束代碼），讓「異常結束」在幾秒內顯示。Port 在結束代碼設定時就已釋放。
 
 ## 5. 介面
 
@@ -91,7 +96,15 @@
 - 版本中心 ✅：依引擎列出偵測到的版本與來源、各實例使用狀況；Scoop 套件可一鍵安裝（或複製指令自行執行），安裝進度、取消與結果顯示在頁首的卡片；未安裝 Scoop 時提供「安裝 Scoop」。在其他頁面完成安裝時以橫幅通知，失敗時可直接查看安裝過程。
 - 歡迎頁 ✅：依目前狀態引導下一步：安裝 Scoop → 安裝資料庫 → 建立實例。MongoDB 實例找不到 `mongosh` 時，實例頁面提供「以 Scoop 安裝」。
 - 結束 App ✅：預設先優雅停止所有資料庫（顯示進度遮罩）再關閉；可改為「保持在背景執行」，下次開啟時接管。
-- 系統匣圖示（對應 MenuBarExtra）🔲：候選 `H.NotifyIcon.WinUI`。
+- 通知區域圖示（對應 MenuBarExtra）✅（`Platform/TrayIcon.cs`）：直接以 Win32 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`）實作，搭配隱藏的頂層視窗接收訊息，不使用 `H.NotifyIcon.WinUI`，少一個相依套件。
+  - 按一下圖示開啟視窗；右鍵選單（`TrackPopupMenuEx`）列出執行中數量、各實例（啟動／停止、重新啟動、複製連線網址、在 KuraTako 中開啟）、全部啟動／全部停止、開啟 KuraTako、版本中心、設定，以及「關店」。「保持在背景執行」模式另有「結束 KuraTako（資料庫繼續執行）」。
+  - 選單跟隨系統深淺色：以 uxtheme 未公開的序號函式（135 `SetPreferredAppMode`、133、104、136）啟用 Win32 深色選單，與檔案總管相同；找不到這些函式時維持淺色。系統切換深淺色（`WM_SETTINGCHANGE` `ImmersiveColorSet`）時重新套用。
+  - Explorer 重新啟動時（`TaskbarCreated`）重新加入圖示。Windows 11 預設把新圖示放在「^」隱藏區，使用者可拖到工作列上或在設定中釘選。
+  - 通知：視窗隱藏時，資料庫異常結束、錯誤與 Scoop 作業完成會以圖示的通知（`NIF_INFO`，Windows 10/11 顯示為通知中心的訊息）告知。不可加 `NIIF_LARGE_ICON`：圖示不是大圖示尺寸時 Windows 會以 `ERROR_INCORRECT_SIZE` 拒絕整則通知。
+- 關閉視窗 ✅：預設縮到通知區域，資料庫繼續執行（設定「關閉視窗時縮到通知區域」，`closeToTray`）；第一次會以通知說明（`trayHintShown`）。關閉這個設定時，關閉視窗就依「結束 KuraTako 時」的設定結束。
+- 關店 ✅：左側「全部啟動／全部停止」下方與圖示選單的「關店」一律先優雅停止所有資料庫（顯示進度遮罩），再結束 App，不受「結束 KuraTako 時」設定影響。
+- 單一執行個體 ✅：以資料目錄完整路徑的雜湊命名的 Mutex 與事件（`Platform/SingleInstance.cs`）；再次開啟 KuraTako 時通知已在執行的那一個顯示視窗，自己直接結束。不同的 `KURATAKO_HOME` 可同時執行。
+- 登出／關機與 Restart Manager ✅：隱藏視窗處理 `WM_QUERYENDSESSION`／`WM_ENDSESSION`。Restart Manager（安裝程式升級）要求關閉時走一般的結束流程；登出或關機時在回傳前停止資料庫（最多 20 秒，並以 `ShutdownBlockReasonCreate` 顯示原因）。已以 `RmShutdown` 驗證：視窗縮到通知區域時，App 也會優雅停止資料庫並在 0.3 秒內結束。
 - 外部工具：開啟 CLI ✅，使用 Windows Terminal（`wt.exe new-tab`）或 PowerShell，指令以 `-EncodedCommand` 傳遞，參數經 `SafeFormat.PowerShellQuote` 處理；Redis 密碼經 `REDISCLI_AUTH` 環境變數傳入，不出現在行程列表。資料庫用戶端（TablePlus、DBeaver、DataGrip、HeidiSQL、MongoDB Compass 等）偵測 🔲，改以安裝路徑或 `App Paths` 登錄機碼（HKCU / 唯讀 HKLM）。
 
 ## 6. 發佈
@@ -103,6 +116,10 @@
   - x64 使用 64 位元安裝程式。Inno Setup 沒有原生 ARM64 安裝程式，ARM64 版改用 32 位元（x86）安裝程式，並限定只能在 ARM64 Windows 上安裝原生 ARM64 的 App。
   - 升級：安裝程式透過 Restart Manager 關閉執行中的 KuraTako。App 走一般的關閉流程，依設定優雅停止資料庫；完成頁可重新開啟 App。
   - 解除安裝：解除安裝程式不支援 Restart Manager，因此 App 執行期間持有具名 Mutex `KuraTako.Running`；偵測到它時會請使用者先結束 App（重試／取消）。靜默解除安裝無法詢問，會直接中止，不留下移除一半的檔案。資料目錄一律保留，完成訊息會告知位置。
+  - 解除安裝後詢問是否一併移除 Scoop ✅（`installer/ScoopRemoval.iss`）：只在使用者的 Scoop（`%SCOOP%`，預設 `%USERPROFILE%\scoop`）存在時詢問。對話框列出 Scoop 位置與以 Scoop 安裝的程式，說明 KuraTako 以外的軟體也會被移除、`persist` 資料保留，預設按鈕為「否」；靜默解除安裝一律保留 Scoop。
+    - 選「是」時開一個 PowerShell 視窗執行 `scoop uninstall scoop`，並代替使用者回答 Scoop 自己的「Are you sure? (yN)」。之前先檢查是否有程式從 `apps` 內執行：有的話列出程式與 PID、自動開啟工作管理員，等使用者結束後按 Enter 重新檢查（輸入 `n` 則不移除）；已列出的行程會等到真正從行程列表消失（最多 3 分鐘），因為 Redis for Windows 結束後仍會鎖住檔案約一分鐘。
+    - Scoop 移除時會先刪掉自己，遇到被鎖住的檔案才中止，所以以 `apps` 資料夾是否還在判斷成功與否；失敗時告知重新開機後再試，或直接刪除 Scoop 資料夾。
+    - 測試：以不同 `AppId` 的測試安裝程式引入同一個檔案，在假的 Scoop 上驗證靜默保留、執行中程式的等待與移除結果（不動到本機已安裝的 KuraTako）。
   - `AppId` 固定，不可更改，否則升級會變成另一個獨立的安裝。
 - 不使用 GitHub Actions：私人 repo 的 Windows runner 以 2 倍計算分鐘數，因此測試、App 建置與發版都在本機執行。
 - GitHub Release ✅：`installer/Publish-Release.ps1` 在本機執行測試、建置兩個安裝程式，連同 `SHA256SUMS.txt` 以 `gh release create` 發佈為最新的 Release，tag `v<Version>` 由 GitHub 建在目前的提交上。執行前要求在乾淨且與 `origin/main` 一致的 `main` 上、tag 尚未存在；`-DryRun` 只建置，不發佈。發佈說明由 `installer/release-notes-header.md`（下載說明）加上 CHANGELOG 對應版本的段落組成。

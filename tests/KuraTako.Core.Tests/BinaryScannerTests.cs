@@ -186,6 +186,53 @@ public class BinaryScannerTests
         Assert.Null(StandaloneClients.Find(DatabaseEngineType.Redis, [scoop], path));
     }
 
+    [Fact]
+    public void RemovalDependsOnWhereTheBinaryCameFrom()
+    {
+        var scoop = TestData.TempDirectory();
+        var paths = new StoragePaths(TestData.TempDirectory());
+        InstalledBinary Binary(BinarySource source, string root, string? package = null) => new()
+        {
+            Engine = DatabaseEngineType.MariaDb, Version = "13.1.2", Source = source, RootDirectory = root,
+            ServerBinaryPath = Path.Combine(root, @"bin\mariadbd.exe"), PackageName = package,
+        };
+
+        var mariaDir = Path.Combine(scoop, "apps", "mariadb");
+        var scoopBinary = Binary(BinarySource.Scoop, Path.Combine(mariaDir, "13.1.2"), "mariadb");
+        var removal = BinaryRemoval.For(scoopBinary, scoop, paths);
+        Assert.Equal(new BinaryRemoval(BinaryRemovalKind.ScoopUninstall, mariaDir, scoop, "mariadb"), removal);
+
+        // Scoop keeps the previous version after an update: uninstalling removes both, and either blocks it.
+        Directory.CreateDirectory(Path.Combine(mariaDir, "11.4.10"));
+        Directory.CreateDirectory(Path.Combine(mariaDir, "13.1.2"));
+        Directory.CreateDirectory(Path.Combine(mariaDir, "current"));
+        Assert.Equal(["11.4.10", "13.1.2"], removal!.ScoopVersions());
+        Assert.True(removal.IsUsedBy(Instance(Path.Combine(mariaDir, "11.4.10"))));
+        Assert.True(removal.IsUsedBy(Instance(Path.Combine(mariaDir, "current"))));
+        Assert.False(removal.IsUsedBy(Instance(Path.Combine(scoop, "apps", "mariadb103", "10.3.39"))));
+
+        // The global Scoop (administrator rights) and anything not under apps\<package> are left alone.
+        Assert.Null(BinaryRemoval.For(Binary(BinarySource.Scoop, Path.Combine(TestData.TempDirectory(), "apps", "mariadb", "13.1.2"), "mariadb"), scoop, paths));
+        Assert.Null(BinaryRemoval.For(scoopBinary with { PackageName = null }, scoop, paths));
+        Assert.Null(BinaryRemoval.For(scoopBinary with { PackageName = ".." }, scoop, paths));
+        Assert.Null(BinaryRemoval.For(scoopBinary with { RootDirectory = mariaDir }, scoop, paths));
+
+        var managed = Path.Combine(paths.BinDirectory, "mariadb", "13.1.2");
+        Assert.Equal(BinaryRemovalKind.DeleteFolder, BinaryRemoval.For(Binary(BinarySource.ManagedDownload, managed), scoop, paths)?.Kind);
+        Assert.Null(BinaryRemoval.For(Binary(BinarySource.ManagedDownload, paths.BinDirectory), scoop, paths));
+        Assert.Null(BinaryRemoval.For(Binary(BinarySource.ManagedDownload, TestData.TempDirectory()), scoop, paths));
+
+        var custom = TestData.TempDirectory();
+        Assert.Equal(new BinaryRemoval(BinaryRemovalKind.ForgetFolder, custom), BinaryRemoval.For(Binary(BinarySource.Custom, custom), scoop, paths));
+        Assert.Empty(BinaryRemoval.For(Binary(BinarySource.Custom, custom), scoop, paths)!.ScoopVersions());
+    }
+
+    private static DatabaseInstance Instance(string root) => new()
+    {
+        Id = Guid.NewGuid(), Name = "x", Engine = DatabaseEngineType.MariaDb, Version = "1", BinarySource = BinarySource.Scoop,
+        BinaryRootPath = root, ServerBinaryPath = Path.Combine(root, @"bin\mariadbd.exe"), Port = 3306,
+    };
+
     private static bool TryCreateDirectoryLink(string link, string target)
     {
         try

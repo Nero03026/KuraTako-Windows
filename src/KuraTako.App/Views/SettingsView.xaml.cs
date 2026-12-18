@@ -20,6 +20,7 @@ public sealed partial class SettingsView : UserControl
         QuitBehaviorRadios.SelectedIndex = s.QuitBehavior == QuitBehavior.StopAll ? 0 : 1;
         TerminalCombo.SelectedItem = TerminalCombo.Items.OfType<ComboBoxItem>()
             .FirstOrDefault(i => string.Equals((string)i.Tag, s.PreferredTerminal, StringComparison.OrdinalIgnoreCase)) ?? TerminalCombo.Items[0];
+        CloseToTraySwitch.IsOn = s.CloseToTray;
         ScoopSwitch.IsOn = s.AutoScanScoop;
         ScoopPromptSwitch.IsOn = s.PromptInstallScoop;
         DataDirText.Text = state.Paths.BaseDirectory;
@@ -30,6 +31,10 @@ public sealed partial class SettingsView : UserControl
         {
             var b = QuitBehaviorRadios.SelectedIndex == 1 ? QuitBehavior.KeepRunning : QuitBehavior.StopAll;
             if (b != _state.Settings.QuitBehavior) _state.SaveSettings(_state.Settings with { QuitBehavior = b });
+        };
+        CloseToTraySwitch.Toggled += (_, _) =>
+        {
+            if (CloseToTraySwitch.IsOn != _state.Settings.CloseToTray) _state.SaveSettings(_state.Settings with { CloseToTray = CloseToTraySwitch.IsOn });
         };
         TerminalCombo.SelectionChanged += (_, _) =>
         {
