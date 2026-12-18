@@ -45,6 +45,15 @@ public sealed record BinaryRemoval(BinaryRemovalKind Kind, string Directory, str
         }
     }
 
+    /// <summary>
+    /// Removing what a failed install of <paramref name="package"/> left in the user's Scoop
+    /// (<see cref="ScoopCli.IsUnfinished"/>): no binary is listed for it, but <c>scoop uninstall</c> removes it.
+    /// </summary>
+    public static BinaryRemoval? ForUnfinishedScoopPackage(string package, string userScoopRoot) =>
+        ScoopCli.IsPackageName(package)
+            ? new BinaryRemoval(BinaryRemovalKind.ScoopUninstall, Path.Combine(userScoopRoot, "apps", package), userScoopRoot, package)
+            : null;
+
     public bool IsUsedBy(DatabaseInstance instance) =>
         PathSafety.IsWithin(instance.ServerBinaryPath, Directory) || PathSafety.IsWithin(instance.BinaryRootPath, Directory);
 
