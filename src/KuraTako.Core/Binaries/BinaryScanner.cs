@@ -46,7 +46,10 @@ public static class StandaloneClients
     public static string? Find(DatabaseEngineType engine, IEnumerable<string>? scoopRoots = null, string? pathVariable = null)
     {
         if (!Clients.TryGetValue(engine, out var c)) return null;
-        var fromScoop = (scoopRoots ?? BinaryScanner.DefaultScoopRoots()).Select(r => Path.Combine(r, "apps", c.ScoopApp, "current", "bin", c.Executable));
+        var fromScoop = (scoopRoots ?? BinaryScanner.DefaultScoopRoots())
+            .Select(r => Path.Combine(r, "apps", c.ScoopApp, "current"))
+            .Where(current => ScoopCli.ManifestPath(current) is not null)
+            .Select(current => Path.Combine(current, "bin", c.Executable));
         var fromPath = (pathVariable ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(d => d.Trim('"')).Where(Path.IsPathFullyQualified).Select(d => Path.Combine(d, c.Executable));
@@ -58,7 +61,7 @@ public sealed partial class BinaryScanner(StoragePaths paths)
 {
     private readonly ConcurrentDictionary<(string Path, DateTime Modified, long Size), string> _versionCache = new();
     private readonly ConcurrentDictionary<(string Path, DateTime Modified, long Size), string?> _manifestCache = new();
-    private readonly ConcurrentDictionary<string, (DateTime AppsModified, List<InstalledBinary> Binaries)> _scoopCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string Finished, List<InstalledBinary> Binaries)> _scoopCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<string> DefaultScoopRoots()
     {
@@ -92,32 +95,48 @@ public sealed partial class BinaryScanner(StoragePaths paths)
         }
     }
 
-    public IEnumerable<InstalledBinary> ScanScoop(string scoopRoot)
+    public IEnumerable<InstalledBinary> ScanScoop(string scoopRoot) => ScanScoop(FinishedScoopApps(scoopRoot));
+
+    private IEnumerable<InstalledBinary> ScanScoop(List<(string App, DatabaseEngineType Engine, string Directory)> apps)
     {
-        var apps = Path.Combine(scoopRoot, "apps");
-        if (!Directory.Exists(apps)) yield break;
-        foreach (var appDir in SafeDirs(apps))
+        foreach (var (app, engine, dir) in apps)
         {
-            var appName = Path.GetFileName(appDir);
-            if (DatabaseEngineTypeExtensions.MatchScoopApp(appName) is not { } engine) continue;
-            var current = Path.Combine(appDir, "current");
-            if (!Directory.Exists(current)) continue;
-            var resolved = ResolveLink(current);
-            var version = ReadScoopManifestVersionCached(resolved) ?? Path.GetFileName(resolved);
-            if (Inspect(engine, resolved, BinarySource.Scoop, version) is { } b) yield return b with { PackageName = appName };
+            var version = ReadScoopManifestVersionCached(dir) ?? Path.GetFileName(dir);
+            if (Inspect(engine, dir, BinarySource.Scoop, version) is { } b) yield return b with { PackageName = app };
         }
+    }
+
+    /// <summary>
+    /// Database apps Scoop finished installing, with the version folder their "current" link points to. An app whose
+    /// install failed keeps its folder and link but has no manifest (<see cref="ScoopCli.ManifestPath"/>), so it is left
+    /// out until Scoop installs it again.
+    /// </summary>
+    private static List<(string App, DatabaseEngineType Engine, string Directory)> FinishedScoopApps(string scoopRoot)
+    {
+        List<(string, DatabaseEngineType, string)> found = [];
+        foreach (var appDir in SafeDirs(Path.Combine(scoopRoot, "apps")))
+        {
+            var app = Path.GetFileName(appDir);
+            if (DatabaseEngineTypeExtensions.MatchScoopApp(app) is not { } engine) continue;
+            var current = Path.Combine(appDir, "current");
+            if (ScoopCli.ManifestPath(current) is not null) found.Add((app, engine, ResolveLink(current)));
+        }
+        return found;
     }
 
     private IReadOnlyList<InstalledBinary> ScanScoopCached(string scoopRoot)
     {
         var apps = Path.Combine(scoopRoot, "apps");
         if (!Directory.Exists(apps)) return [];
+        // Keyed on which apps are installed and the versions they point to: an install, a repaired one or a
+        // `scoop update` finishes inside apps\<app>, which leaves the time of the apps folder itself unchanged.
+        var finished = FinishedScoopApps(scoopRoot);
+        var fingerprint = string.Join('|', finished.Select(a => $"{a.App}={a.Directory}"));
         var key = NormalizeKey(apps);
-        var mtime = Directory.GetLastWriteTimeUtc(apps);
-        if (_scoopCache.TryGetValue(key, out var cached) && cached.AppsModified == mtime && cached.Binaries.TrueForAll(b => File.Exists(b.ServerBinaryPath)))
+        if (_scoopCache.TryGetValue(key, out var cached) && cached.Finished == fingerprint && cached.Binaries.TrueForAll(b => File.Exists(b.ServerBinaryPath)))
             return cached.Binaries;
-        var list = ScanScoop(scoopRoot).ToList();
-        _scoopCache[key] = (mtime, list);
+        var list = ScanScoop(finished).ToList();
+        _scoopCache[key] = (fingerprint, list);
         return list;
     }
 
@@ -167,14 +186,14 @@ public sealed partial class BinaryScanner(StoragePaths paths)
 
     public static string? ReadScoopManifestVersion(string dir)
     {
-        var path = Path.Combine(dir, "manifest.json");
-        try { return File.Exists(path) ? ParseManifestVersion(File.ReadAllBytes(path)) : null; }
+        var path = ScoopCli.ManifestPath(dir);
+        try { return path is not null ? ParseManifestVersion(File.ReadAllBytes(path)) : null; }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
     }
 
     private string? ReadScoopManifestVersionCached(string dir)
     {
-        var path = Path.Combine(dir, "manifest.json");
+        if (ScoopCli.ManifestPath(dir) is not { } path) return null;
         try
         {
             var info = new FileInfo(path);
