@@ -47,6 +47,7 @@
      - 使用者 Scoop 的套件：`scoop uninstall <套件>`，與安裝共用同一個作業卡片（逐行輸出、取消、逾時）。Scoop 一次移除套件的所有版本，確認對話框會列出版本；`persist` 資料保留。套件名稱只接受 `[A-Za-z0-9._-]`（第一個字元為英數字），避免被當成 Scoop 的參數或 PowerShell 程式碼。全域 Scoop 需要系統管理員權限，不提供移除。
      - KuraTako 下載的版本：刪除 `bin` 內該版本的資料夾（必須在 `bin` 之內）。
      - 自訂資料夾：只從清單移除，不刪除檔案。
+     - Scoop 未完成的安裝（`ScoopCli.IsUnfinished`：`apps\<套件>` 存在但沒有安裝完成時寫入的 manifest）：不會掃描成版本，所以安裝清單的該套件標示「上次安裝未完成」，提供「重新安裝」（Scoop 會先清除失敗的安裝）與移除（同樣是 `scoop uninstall`），並自動展開。只檢查使用者的 Scoop。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
 2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。移除只會從清單拿掉，不刪除檔案；仍被實例使用的版本不能移除。
    - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。

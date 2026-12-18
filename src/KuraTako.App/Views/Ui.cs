@@ -61,10 +61,10 @@ internal static class Ui
         Background = Resource<Brush>(bgKey), BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"),
     };
 
-    public static Border Badge(string text) => new()
+    public static Border Badge(string text, string bgKey = "SubtleFillColorSecondaryBrush") => new()
     {
         Padding = new Thickness(6, 1, 6, 1), CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center,
-        Background = Resource<Brush>("SubtleFillColorSecondaryBrush"),
+        Background = Resource<Brush>(bgKey),
         Child = new TextBlock { Text = text, Style = Resource<Style>("CaptionTextBlockStyle") },
     };
 
