@@ -25,6 +25,7 @@
 - MongoDB 實例找不到 `mongosh` 時，可直接在實例頁面以 Scoop 安裝
 - 歡迎頁依目前狀態引導下一步（安裝 Scoop → 安裝資料庫 → 建立實例）
 - 自訂標題列，與 Mica 背景融為一體
+- Windows 安裝程式（Inno Setup）：x64 與 ARM64 各一個，不需要系統管理員權限，安裝到 `%LOCALAPPDATA%\Programs\KuraTako`；精靈為繁體中文並跟隨系統深淺色。升級時會自動關閉執行中的 KuraTako（依設定停止資料庫）；解除安裝時若 App 仍在執行，會先請使用者結束，資料目錄一律保留。CI 會建置並上傳兩個安裝程式
 
 ### 修正
 - `dotnet publish` 的輸出缺少 `KuraTako.pri` 與編譯後的 XAML，發佈版一啟動就崩潰（改為啟用 `EnableMsixTooling`，App 仍是免封裝）

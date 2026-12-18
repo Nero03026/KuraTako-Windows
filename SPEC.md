@@ -91,10 +91,17 @@
 - 系統匣圖示（對應 MenuBarExtra）🔲：候選 `H.NotifyIcon.WinUI`。
 - 外部工具：開啟 CLI ✅，使用 Windows Terminal（`wt.exe new-tab`）或 PowerShell，指令以 `-EncodedCommand` 傳遞，參數經 `SafeFormat.PowerShellQuote` 處理；Redis 密碼經 `REDISCLI_AUTH` 環境變數傳入，不出現在行程列表。資料庫用戶端（TablePlus、DBeaver、DataGrip、HeidiSQL、MongoDB Compass 等）偵測 🔲，改以安裝路徑或 `App Paths` 登錄機碼（HKCU / 唯讀 HKLM）。
 
-## 6. 發佈 🔲
+## 6. 發佈
 
-- unpackaged、self-contained（隨附 .NET 與 Windows App SDK），先以 ZIP 發佈；之後評估 Inno Setup 或 MSIX。
-- 程式碼簽章：未簽章的執行檔會觸發 SmartScreen 警告，正式發佈前需評估 Azure Trusted Signing 或程式碼簽章憑證。
+- unpackaged、self-contained（隨附 .NET 與 Windows App SDK）✅。`dotnet publish` 的輸出資料夾也能直接解壓縮使用。
+- 安裝程式 ✅：Inno Setup 7（`installer/KuraTako.iss`），編譯器來自 NuGet 套件 `Tools.InnoSetup`，建置機器不需要另外安裝。`dotnet build installer -c Release -p:Platform=x64`（或 `ARM64`）會先發佈 App，再產出 `artifacts\installer\KuraTako-<版本>-win-<x64|arm64>-setup.exe`；CI 每次建置都會上傳兩個安裝程式。
+  - 選擇 Inno Setup 而不是 MSI／MSIX：WiX 7 需要先接受 OSMF EULA 才能建置；MSIX 需要簽章憑證，而且 App 刻意設計為免封裝（沒有 package identity）。Inno Setup 可免費使用，原生支援每位使用者各自安裝、繁體中文精靈，以及跟隨系統深淺色。
+  - 每位使用者各自安裝（`PrivilegesRequired=lowest`）：裝到 `%LOCALAPPDATA%\Programs\KuraTako`，建立開始功能表捷徑與 HKCU 的解除安裝項目；不需要系統管理員權限，不寫 HKLM。
+  - x64 使用 64 位元安裝程式。Inno Setup 沒有原生 ARM64 安裝程式，ARM64 版改用 32 位元（x86）安裝程式，並限定只能在 ARM64 Windows 上安裝原生 ARM64 的 App。
+  - 升級：安裝程式透過 Restart Manager 關閉執行中的 KuraTako。App 走一般的關閉流程，依設定優雅停止資料庫；完成頁可重新開啟 App。
+  - 解除安裝：解除安裝程式不支援 Restart Manager，因此 App 執行期間持有具名 Mutex `KuraTako.Running`；偵測到它時會請使用者先結束 App（重試／取消）。靜默解除安裝無法詢問，會直接中止，不留下移除一半的檔案。資料目錄一律保留，完成訊息會告知位置。
+  - `AppId` 固定，不可更改，否則升級會變成另一個獨立的安裝。
+- 程式碼簽章 🔲：未簽章的安裝程式與執行檔會觸發 SmartScreen 警告，正式發佈前需評估 Azure Trusted Signing 或程式碼簽章憑證。
 
 ## 7. 開發與疑難排解 ✅
 
