@@ -16,7 +16,6 @@
 
 - `KuraTako-<版本>-win-x64-setup.exe`：一般 Intel／AMD 電腦
 - `KuraTako-<版本>-win-arm64-setup.exe`：ARM 電腦（例如 Snapdragon）
-- `KuraTako-<版本>-win-<x64|arm64>.zip`：免安裝版，解壓縮後執行 `KuraTako.exe`
 
 安裝不需要系統管理員權限，程式會裝到 `%LOCALAPPDATA%\Programs\KuraTako` 並建立開始功能表捷徑，可在「設定 → 應用程式」解除安裝。解除安裝不會刪除資料庫實例與設定（`%LOCALAPPDATA%\KuraTako`）。安裝程式尚未簽章，SmartScreen 若顯示「Windows 已保護您的電腦」，請按「其他資訊」→「仍要執行」。
 
@@ -34,7 +33,7 @@ src/
 └── KuraTako.App/         # WinUI 3 介面與 Windows 專用功能（Port 佔用查詢、終端機）；僅能在 Windows 上建置
 tests/
 └── KuraTako.Core.Tests/  # xUnit v3 測試
-installer/                # Inno Setup 安裝程式（KuraTako.iss）
+installer/                # Inno Setup 安裝程式（KuraTako.iss）與發版腳本
 ```
 
 ## 開發
@@ -55,7 +54,14 @@ $env:KURATAKO_HOME = "$env:TEMP\kuratako-dev"
 dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64
 ```
 
-每次推送到 `main` 或開啟 PR 時，GitHub Actions 會在 Windows 上執行測試，並建置 x64 與 ARM64 安裝程式供下載（Actions → 該次執行 → Artifacts → `KuraTako-setup`）。
+本專案不使用 GitHub Actions，合併前請在 Windows 上執行測試並建置 App。
+
+發佈新版本時，先更新 `Directory.Build.props` 的 `<Version>`，並把 CHANGELOG 的 `[Unreleased]` 移到新版本的段落，合併到 `main` 後在 Windows 上執行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1 -DryRun   # 只建置安裝程式，輸出到 artifacts\release\，不發佈
+powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1           # 建置並建立 GitHub Release（需要已登入 gh）
+```
 
 ## 本機資料存放結構
 

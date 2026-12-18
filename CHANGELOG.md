@@ -14,7 +14,6 @@
 - 從 macOS 版移植核心模型：引擎中繼資料、語意化版本、實例與偏好設定、遠端 manifest（JSON 格式與 macOS 版相容）
 - `%LOCALAPPDATA%\KuraTako` 資料目錄結構，manifest 版本識別碼依 Windows 路徑規則驗證（防止路徑穿越與保留裝置名稱）
 - `SafeFormat`：設定檔、連線網址與 PowerShell 指令的跳脫處理
-- GitHub Actions Windows CI（測試與 x64、ARM64 建置）
 - 引擎驅動：七種引擎的 Windows 設定檔產生（一律綁定 `127.0.0.1`）、資料目錄初始化、啟動與優雅關閉（MySQL 具名事件／`mysqladmin`、`pg_ctl`、內建 RESP 與 MongoDB OP_MSG 用戶端）；MySQL、MariaDB、PostgreSQL、MongoDB、Redis、Memcached 已以實際執行檔驗證；MongoDB 單節點 Replica Set 等到成為 PRIMARY 才視為就緒
 - 行程管理：Port 衝突偵測（顯示佔用的程式）、啟動健康檢查、日誌擷取（逐行辨識 UTF-8 與系統字碼頁，避免中文錯誤訊息變亂碼）與輪替、App 重開後接管仍在執行的資料庫
 - 執行檔來源：掃描 Scoop（使用者與全域安裝，`current` 解析為實際版本目錄）與自訂資料夾；版本中心列出各引擎的 Scoop 安裝指令
@@ -27,8 +26,8 @@
 - MongoDB 實例找不到 `mongosh` 時，可直接在實例頁面以 Scoop 安裝
 - 歡迎頁依目前狀態引導下一步（安裝 Scoop → 安裝資料庫 → 建立實例）
 - 自訂標題列，與 Mica 背景融為一體
-- GitHub Release 自動發布：推送版本 tag 時建置 x64 與 ARM64 的安裝程式與免安裝 ZIP，附上 SHA-256 雜湊值，發佈說明取自本檔
-- Windows 安裝程式（Inno Setup）：x64 與 ARM64 各一個，不需要系統管理員權限，安裝到 `%LOCALAPPDATA%\Programs\KuraTako`；精靈為繁體中文並跟隨系統深淺色。升級時會自動關閉執行中的 KuraTako（依設定停止資料庫）；解除安裝時若 App 仍在執行，會先請使用者結束，資料目錄一律保留。CI 會建置並上傳兩個安裝程式
+- 發版腳本 `installer/Publish-Release.ps1`：在本機執行測試，建置 x64 與 ARM64 的安裝程式並附上 SHA-256 雜湊值，以本檔對應版本的段落建立 GitHub Release
+- Windows 安裝程式（Inno Setup）：x64 與 ARM64 各一個，不需要系統管理員權限，安裝到 `%LOCALAPPDATA%\Programs\KuraTako`；精靈為繁體中文並跟隨系統深淺色。升級時會自動關閉執行中的 KuraTako（依設定停止資料庫）；解除安裝時若 App 仍在執行，會先請使用者結束，資料目錄一律保留
 - 屬性測試（Property-Based Testing）：將歷史修復與隱含不變量轉換為 26 組自動縮減屬性測試（涵蓋路徑安全、設定檔與 PowerShell 跳脫、BSON／OP_MSG 與 RESP 模糊測試、UTF-8／ANSI 串流分塊、錯誤摘要與 UI／安裝程式靜態不變量）
 
 ### 變更
