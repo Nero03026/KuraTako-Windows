@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KuraTako.Core/KuraTako.Core.csproj" />
+    <Project Path="src/KuraTako.App/KuraTako.App.csproj">
+      <Platform Solution="*|Any CPU" Project="x64" />
+    </Project>
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KuraTako.Core.Tests/KuraTako.Core.Tests.csproj" />
+  </Folder>
+</Solution>

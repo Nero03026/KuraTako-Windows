@@ -1,0 +1,23 @@
+# .NET build output
+bin/
+obj/
+artifacts/
+TestResults/
+*.binlog
+
+# Visual Studio / Rider / VS Code
+.vs/
+*.user
+*.suo
+.idea/
+.vscode/
+
+# Packaging output
+dist/
+AppPackages/
+*.msix
+*.zip
+
+# OS
+.DS_Store
+Thumbs.db
