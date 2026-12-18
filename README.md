@@ -12,7 +12,7 @@
 
 ## 安裝
 
-目前尚未發佈正式版本。每次 CI 建置都會產生安裝程式（GitHub Actions → 該次執行 → Artifacts → `KuraTako-setup`），也可以自行建置（見下方「開發」）：
+從 [Releases](https://github.com/Nero03026/KuraTako-Windows/releases/latest) 下載最新版本：
 
 - `KuraTako-<版本>-win-x64-setup.exe`：一般 Intel／AMD 電腦
 - `KuraTako-<版本>-win-arm64-setup.exe`：ARM 電腦（例如 Snapdragon）
@@ -33,7 +33,7 @@ src/
 └── KuraTako.App/         # WinUI 3 介面與 Windows 專用功能（Port 佔用查詢、終端機）；僅能在 Windows 上建置
 tests/
 └── KuraTako.Core.Tests/  # xUnit v3 測試
-installer/                # Inno Setup 安裝程式（KuraTako.iss）
+installer/                # Inno Setup 安裝程式（KuraTako.iss）與發版腳本
 ```
 
 ## 開發
@@ -54,7 +54,14 @@ $env:KURATAKO_HOME = "$env:TEMP\kuratako-dev"
 dotnet run --project src/KuraTako.App -p:Platform=x64 -r win-x64
 ```
 
-每次推送到 `main` 或開啟 PR 時，GitHub Actions 會在 Windows 上執行測試，並建置 x64 與 ARM64 安裝程式供下載（Actions → 該次執行 → Artifacts → `KuraTako-setup`）。
+本專案不使用 GitHub Actions，合併前請在 Windows 上執行測試並建置 App。
+
+發佈新版本時，先更新 `Directory.Build.props` 的 `<Version>`，並把 CHANGELOG 的 `[Unreleased]` 移到新版本的段落，合併到 `main` 後在 Windows 上執行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1 -DryRun   # 只建置安裝程式，輸出到 artifacts\release\，不發佈
+powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1           # 建置並建立 GitHub Release（需要已登入 gh）
+```
 
 ## 本機資料存放結構
 
