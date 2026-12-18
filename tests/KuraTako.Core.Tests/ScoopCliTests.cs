@@ -206,6 +206,45 @@ public class ScoopCliTests
         Assert.Equal("The following instances of \"busy\" are still running. Close them and try again.", ScoopCli.SummarizeFailure(busy.Output));
     }
 
+    [Fact]
+    public void UnfinishedMeansTheAppFolderWithoutItsManifest()
+    {
+        var root = TestData.TempDirectory();
+        Assert.False(ScoopCli.IsUnfinished(root, "mariadb"));
+
+        // Scoop failed before linking "current" (a download or extraction error).
+        var app = Path.Combine(root, "apps", "mariadb");
+        TestData.Touch(Path.Combine(app, "13.1.2", "bin"), "mariadbd.exe");
+        Assert.True(ScoopCli.IsUnfinished(root, "mariadb"));
+
+        // Scoop linked "current" but failed while making shims: the files are there, the manifest is not.
+        var current = Path.Combine(app, "current");
+        TestData.Touch(Path.Combine(current, "bin"), "mariadbd.exe");
+        Assert.True(ScoopCli.IsUnfinished(root, "mariadb"));
+        Assert.False(ScoopCli.IsInstalled(root, "mariadb"));
+
+        File.WriteAllText(Path.Combine(current, "scoop-manifest.json"), "{}");
+        Assert.False(ScoopCli.IsUnfinished(root, "mariadb"));
+        Assert.True(ScoopCli.IsInstalled(root, "mariadb"));
+    }
+
+    [Fact]
+    public async Task UninstallScriptRemovesAnUnfinishedInstall()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows PowerShell only exists on Windows.");
+        var root = FakeScoopRoot();
+        TestData.Touch(Path.Combine(root, "apps", "mariadb", "current", "bin"), "aria_chk.exe");
+        Assert.True(ScoopCli.IsUnfinished(root, "mariadb"));
+        var removal = BinaryRemoval.ForUnfinishedScoopPackage("mariadb", root)!;
+
+        var result = await ProcessRunner.RunAsync(ScoopCli.UninstallPackage(removal.ScoopRoot!, removal.Package!, ScoopCli.PowerShellPath()),
+            TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(Directory.Exists(removal.Directory));
+        Assert.False(ScoopCli.IsUnfinished(root, "mariadb"));
+    }
+
     /// <summary>A Scoop root whose scoop.ps1 records the call and creates what a real install (or a failing one) would.</summary>
     private static string FakeScoopRoot()
     {

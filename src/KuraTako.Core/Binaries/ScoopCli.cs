@@ -26,6 +26,14 @@ public static class ScoopCli
     public static bool IsInstalled(string root, string package) => ManifestPath(Path.Combine(root, "apps", package, "current")) is not null;
 
     /// <summary>
+    /// What Scoop calls a failed installation: the app folder exists, but the install never finished (no manifest
+    /// in <c>current</c>, see <see cref="ManifestPath"/>). Scoop ignores it until the next <c>scoop install</c> of
+    /// the app repairs or purges it first; <c>scoop uninstall</c> removes it as well.
+    /// </summary>
+    public static bool IsUnfinished(string root, string package) =>
+        Directory.Exists(Path.Combine(root, "apps", package)) && !IsInstalled(root, package);
+
+    /// <summary>
     /// The manifest Scoop saves into an app's version folder as the last step of an install (scoop-manifest.json;
     /// manifest.json in older Scoop). Without it Scoop counts the app as a failed install, even when its files and
     /// "current" link are in place (a failure while creating shims leaves exactly that), and the next
