@@ -37,7 +37,7 @@
    - **在 App 內安裝 Scoop 與套件** ✅（`ScoopCli`）：版本中心可一鍵安裝 Scoop 本身與各引擎版本；啟動時若沒有 Scoop（且開著 Scoop 掃描）會詢問是否安裝，可勾選「不再詢問」或在設定頁關閉（`promptInstallScoop`）。
      - 以 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand` 執行，所有值經 `SafeFormat.PowerShellQuote` 處理；輸出逐行顯示在版本中心的進度卡片，失敗時自動展開，摘要取最後一行錯誤（去掉 Scoop 的 `ERROR` 標記）。
        - 沒有主控台時，Windows PowerShell 會把 `Write-Host`（Scoop 的進度訊息都用它）與錯誤記錄以 CLIXML 寫到 stderr，而且整段要等行程結束才送出。所以 Scoop 與官方安裝程式的呼叫都以 `*>&1` 合併到輸出，再由腳本內的 `Write-PlainLine` 轉成一般文字（`-NoNewline` 的片段併成一行）；腳本本身的終止錯誤由 `trap` 以 `ERROR …` 輸出。執行官方安裝程式時改用 `$ErrorActionPreference = 'Continue'`，與在主控台執行相同，避免原生程式寫到 stderr 就中斷。
-       - `Can't shim …`（Scoop 建立 shim 時找不到檔案）多半是防毒軟體正在掃描剛解壓縮的執行檔，檔案其實已完整：摘要後會附上說明，請使用者再按一次「安裝」。
+       - `Can't shim …`（Scoop 建立 shim 時找不到檔案）多半是防毒軟體正在掃描剛解壓縮的執行檔，檔案其實已完整（使用者的電腦裝的是 ESET；兩次都發生在剛下載完的套件，檔案寫入幾秒後 Scoop 仍判斷不存在）。所以安裝作業遇到這個失敗會自動重試（`ScoopCli.RetryDelay`：等 10 秒、30 秒各一次），Scoop 會先清除失敗的安裝，再從快取重新安裝；從快取安裝在實測中都一次成功。重試後仍失敗才結束作業，摘要附上說明。
      - Scoop 本身：下載官方 `get.scoop.sh` 到暫存檔後以 `-ScoopDir` 執行，安裝到 `%SCOOP%`（預設 `%USERPROFILE%\scoop`）。安裝程式只改目前使用者的 `PATH`（HKCU）；它拒絕以系統管理員身分執行，與 App 的 `asInvoker` 一致。
      - 執行原則：本行程已用 `Bypass`，但之後使用者在終端機執行 `scoop` 需要 `RemoteSigned`。只有在 CurrentUser 為 `Restricted`，或為 `Undefined` 且 LocalMachine 也不允許時，才依 Scoop 官方步驟設為 `RemoteSigned -Scope CurrentUser`。確認對話框會列出這項與 `PATH` 的變更。
      - 缺少 Git 時以 Scoop 一併安裝（`scoop update` 與新增 bucket 都需要）；`versions`、`extras` 等 bucket 在安裝前自動加入。
@@ -48,6 +48,7 @@
      - KuraTako 下載的版本：刪除 `bin` 內該版本的資料夾（必須在 `bin` 之內）。
      - 自訂資料夾：只從清單移除，不刪除檔案。
      - Scoop 未完成的安裝（`ScoopCli.IsUnfinished`：`apps\<套件>` 存在但沒有安裝完成時寫入的 manifest）：不會掃描成版本，所以安裝清單的該套件標示「上次安裝未完成」，提供「重新安裝」（Scoop 會先清除失敗的安裝）與移除（同樣是 `scoop uninstall`），並自動展開。只檢查使用者的 Scoop。
+     - 安裝清單中標示「已安裝」的套件（在使用者的 Scoop）也有移除按鈕，與版本列的移除相同（`BinaryRemoval.ForScoopPackage`）。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
 2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。移除只會從清單拿掉，不刪除檔案；仍被實例使用的版本不能移除。
    - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。
