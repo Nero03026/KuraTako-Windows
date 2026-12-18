@@ -33,6 +33,13 @@
      | Memcached | `memcached`（社群原生編譯） | — |
      | Valkey | 無 | — |
 
+   - **在 App 內安裝 Scoop 與套件** ✅（`ScoopCli`）：版本中心可一鍵安裝 Scoop 本身與各引擎版本；啟動時若沒有 Scoop（且開著 Scoop 掃描）會詢問是否安裝，可勾選「不再詢問」或在設定頁關閉（`promptInstallScoop`）。
+     - 以 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand` 執行，所有值經 `SafeFormat.PowerShellQuote` 處理；輸出逐行顯示在版本中心的進度卡片，失敗時自動展開，摘要取最後一行錯誤（去掉 Scoop 的 `ERROR` 標記）。
+     - Scoop 本身：下載官方 `get.scoop.sh` 到暫存檔後以 `-ScoopDir` 執行，安裝到 `%SCOOP%`（預設 `%USERPROFILE%\scoop`）。安裝程式只改目前使用者的 `PATH`（HKCU）；它拒絕以系統管理員身分執行，與 App 的 `asInvoker` 一致。
+     - 執行原則：本行程已用 `Bypass`，但之後使用者在終端機執行 `scoop` 需要 `RemoteSigned`。只有在 CurrentUser 為 `Restricted`，或為 `Undefined` 且 LocalMachine 也不允許時，才依 Scoop 官方步驟設為 `RemoteSigned -Scope CurrentUser`。確認對話框會列出這項與 `PATH` 的變更。
+     - 缺少 Git 時以 Scoop 一併安裝（`scoop update` 與新增 bucket 都需要）；`versions`、`extras` 等 bucket 在安裝前自動加入。
+     - 一次只執行一項安裝，逾時 30 分鐘；取消或關閉 App 會結束整個行程樹，Scoop 下次安裝時會自行清除未完成的部分。完成後重新掃描執行檔並更新各實例的 CLI 指令。
+     - 測試：指令產生與失敗摘要有單元測試，另有兩個僅在 Windows 執行的測試讓腳本實際跑在假的 `scoop.ps1` 上（含中文輸出）。真正的官方安裝程式不在測試中執行，因為它會修改使用者的 `PATH`。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
 2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。仍被實例使用的版本不能移除。
    - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。
@@ -75,10 +82,11 @@
 
 ## 5. 介面
 
-- 主視窗 ✅：`NavigationView`（對應 macOS 的 `NavigationSplitView`）、Mica 背景。左側為實例列表（狀態燈號）、執行中數量與「全部啟動 / 全部停止」；頁尾為「新增實例」、「版本中心」、設定。
+- 主視窗 ✅：`NavigationView`（對應 macOS 的 `NavigationSplitView`）、Mica 背景，標題列延伸到內容區（`ExtendsContentIntoTitleBar`）並顯示 App 圖示。左側為實例列表（狀態燈號）、執行中數量與「全部啟動 / 全部停止」；頁尾為「新增實例」、「版本中心」、設定。左側收合為圖示列時，狀態燈號改為圖示上的徽章，「全部啟動 / 全部停止」改為直排圖示按鈕。
 - 實例詳細頁 ✅：狀態、PID、記憶體、運行時間；連線網址與 CLI 指令（可複製）、測試連線、開啟 CLI；自動啟動與鎖定設定檔開關；即時日誌（關鍵字篩選、自動捲動、清空）；開啟資料夾、編輯設定檔、刪除實例。
 - 新增實例對話框 ✅：依引擎顯示對應選項（PostgreSQL 使用者、Redis 密碼與 AOF、MongoDB Replica Set、Memcached 記憶體上限），自動建議未被使用的 Port。
-- 版本中心 ✅：依引擎列出偵測到的版本與來源、各實例使用狀況、Scoop 安裝指令；未安裝 Scoop 時顯示安裝方式。
+- 版本中心 ✅：依引擎列出偵測到的版本與來源、各實例使用狀況；Scoop 套件可一鍵安裝（或複製指令自行執行），安裝進度、取消與結果顯示在頁首的卡片；未安裝 Scoop 時提供「安裝 Scoop」。在其他頁面完成安裝時以橫幅通知，失敗時可直接查看安裝過程。
+- 歡迎頁 ✅：依目前狀態引導下一步：安裝 Scoop → 安裝資料庫 → 建立實例。MongoDB 實例找不到 `mongosh` 時，實例頁面提供「以 Scoop 安裝」。
 - 結束 App ✅：預設先優雅停止所有資料庫（顯示進度遮罩）再關閉；可改為「保持在背景執行」，下次開啟時接管。
 - 系統匣圖示（對應 MenuBarExtra）🔲：候選 `H.NotifyIcon.WinUI`。
 - 外部工具：開啟 CLI ✅，使用 Windows Terminal（`wt.exe new-tab`）或 PowerShell，指令以 `-EncodedCommand` 傳遞，參數經 `SafeFormat.PowerShellQuote` 處理；Redis 密碼經 `REDISCLI_AUTH` 環境變數傳入，不出現在行程列表。資料庫用戶端（TablePlus、DBeaver、DataGrip、HeidiSQL、MongoDB Compass 等）偵測 🔲，改以安裝路徑或 `App Paths` 登錄機碼（HKCU / 唯讀 HKLM）。

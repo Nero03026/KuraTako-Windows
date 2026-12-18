@@ -21,7 +21,10 @@ public sealed class AppState : ObservableObject
     private readonly string _settingsFile;
     private readonly DispatcherQueueTimer _monitor;
     private bool _isScanning;
+    private bool _hasScannedBinaries;
     private AppSettings _settings;
+    private ScoopJob? _scoopJob;
+    private Task _scoopTask = Task.CompletedTask;
 
     public AppState(DispatcherQueue dispatcher)
     {
@@ -73,6 +76,13 @@ public sealed class AppState : ObservableObject
     {
         get => _isScanning;
         private set => Set(ref _isScanning, value);
+    }
+
+    /// <summary>False until the first scan finishes, so views don't flash a "nothing installed" state at launch.</summary>
+    public bool HasScannedBinaries
+    {
+        get => _hasScannedBinaries;
+        private set => Set(ref _hasScannedBinaries, value);
     }
 
     public int RunningCount => Instances.Count(i => i.Status == InstanceStatus.Running);
@@ -263,6 +273,7 @@ public sealed class AppState : ObservableObject
         finally
         {
             IsScanning = false;
+            HasScannedBinaries = true;
         }
     }
 
@@ -291,6 +302,107 @@ public sealed class AppState : ObservableObject
                 .Where(d => !string.Equals(d, binary.RootDirectory, StringComparison.OrdinalIgnoreCase)).ToList(),
         });
         await RescanBinariesAsync();
+    }
+
+    // MARK: - Scoop installs
+
+    /// <summary>The latest Scoop run started from the UI (running or finished), or null if none yet.</summary>
+    public ScoopJob? ScoopJob
+    {
+        get => _scoopJob;
+        private set => Set(ref _scoopJob, value);
+    }
+
+    public bool IsScoopBusy => ScoopJob is { IsRunning: true };
+
+    /// <summary>Where Scoop is, or would be, installed for this user.</summary>
+    public string ScoopInstallRoot => ScoopCli.UserRoot();
+
+    public bool IsScoopInstalled => ScoopCli.IsInstalled(ScoopInstallRoot);
+
+    public bool IsScoopPackageInstalled(ScoopPackage package) =>
+        BinaryScanner.DefaultScoopRoots().Any(root => ScoopCli.IsInstalled(root, package));
+
+    /// <summary>Raised on the UI thread when a Scoop run ends (succeeded, failed or canceled).</summary>
+    public event Action<ScoopJob>? ScoopJobFinished;
+
+    public Task InstallScoopAsync() => StartScoopJob("Scoop", installScoop: true, package: null);
+
+    /// <summary>Installs the package, installing Scoop first when it is missing.</summary>
+    public Task InstallScoopPackageAsync(ScoopPackage package) =>
+        StartScoopJob(package.DisplayName, installScoop: !IsScoopInstalled, package);
+
+    /// <summary>Stops the running Scoop job, if any, and waits for it to wind down.</summary>
+    public Task CancelScoopJobAsync()
+    {
+        ScoopJob?.Cancel();
+        return _scoopTask;
+    }
+
+    private Task StartScoopJob(string title, bool installScoop, ScoopPackage? package)
+    {
+        if (IsScoopBusy)
+        {
+            Notify("另一項 Scoop 安裝正在進行，請等它完成後再試。", isError: true);
+            return _scoopTask;
+        }
+        var job = new ScoopJob(title);
+        ScoopJob = job;
+        OnPropertyChanged(nameof(IsScoopBusy));
+        // What Scoop installs must show up in the version center.
+        if (!Settings.AutoScanScoop) SaveSettings(Settings with { AutoScanScoop = true });
+        _scoopTask = RunScoopJobAsync(job, installScoop, package);
+        return _scoopTask;
+    }
+
+    private async Task RunScoopJobAsync(ScoopJob job, bool installScoop, ScoopPackage? package)
+    {
+        var root = ScoopInstallRoot;
+        var powerShell = ScoopCli.PowerShellPath();
+        var steps = new List<(CommandSpec Command, Func<bool> Done)>();
+        if (installScoop) steps.Add((ScoopCli.InstallScoop(root, powerShell), () => ScoopCli.IsInstalled(root)));
+        if (package is not null) steps.Add((ScoopCli.InstallPackage(root, package, powerShell), () => ScoopCli.IsInstalled(root, package)));
+
+        try
+        {
+            foreach (var (command, done) in steps)
+            {
+                var result = await Task.Run(() => ProcessRunner.RunAsync(command, ScoopCli.Timeout, job.CancellationToken,
+                    line => OnUi(() => job.Append(line))));
+                if (result.TimedOut)
+                {
+                    job.Finish(ScoopJobState.Failed, $"安裝逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。");
+                    return;
+                }
+                if (!result.Succeeded || !done())
+                {
+                    job.Finish(ScoopJobState.Failed, ScoopCli.SummarizeFailure(result.Output));
+                    return;
+                }
+            }
+            job.Finish(ScoopJobState.Succeeded, package switch
+            {
+                null => "現在可以在版本中心一鍵安裝各個資料庫版本。",
+                { Name: "mongosh" } => "MongoDB 實例的「開啟 CLI」現在可以使用了。",
+                _ => $"已加入 {package.Engine.DisplayName()} 的版本清單，可以建立實例了。",
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            job.Finish(ScoopJobState.Canceled, "已取消安裝。下次安裝時，Scoop 會自動清除未完成的部分。");
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            job.Finish(ScoopJobState.Failed, $"無法啟動 Windows PowerShell：{e.Message}");
+        }
+        finally
+        {
+            OnPropertyChanged(nameof(IsScoopBusy));
+            OnPropertyChanged(nameof(IsScoopInstalled));
+            await RescanBinariesAsync();
+            foreach (var vm in Instances) vm.RefreshCli();
+            ScoopJobFinished?.Invoke(job);
+        }
     }
 
     // MARK: - Settings

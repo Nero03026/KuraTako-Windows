@@ -15,6 +15,11 @@ public sealed partial class CreateInstanceDialog : ContentDialog
     {
         _state = state;
         InitializeComponent();
+        InfoBars.CollapseWhenClosed(NoBinaryInfo, ErrorInfo);
+        // The fields line up with the dialog buttons; only a form tall enough to scroll gives up a gutter,
+        // so the scroll bar never covers a field's drop-down or spin buttons.
+        FormScroller.RegisterPropertyChangedCallback(ScrollViewer.ComputedVerticalScrollBarVisibilityProperty, (_, _) =>
+            FormPanel.Padding = new Thickness(0, 0, FormScroller.ComputedVerticalScrollBarVisibility == Visibility.Visible ? 12 : 0, 0));
 
         // Engines with a detected binary first, so the default choice is one that works.
         var available = state.Binaries.Select(b => b.Engine).ToHashSet();
@@ -24,7 +29,7 @@ public sealed partial class CreateInstanceDialog : ContentDialog
             var count = state.Binaries.Count(b => b.Engine == e);
             EngineCombo.Items.Add(new ComboBoxItem
             {
-                Content = count > 0 ? $"{e.DisplayName()}（{count} 個版本）" : $"{e.DisplayName()}（未偵測到）",
+                Content = count > 0 ? $"{e.DisplayName()}（{count} 個版本）" : $"{e.DisplayName()}（尚未安裝）",
                 Tag = e,
             });
         }
@@ -34,6 +39,14 @@ public sealed partial class CreateInstanceDialog : ContentDialog
 
     public InstanceViewModel? Created { get; private set; }
     public bool StartAfterCreate { get; private set; }
+    /// <summary>The user chose to install the engine first; the caller shows the version center.</summary>
+    public bool GoToVersionCenter { get; private set; }
+
+    private void OnGoToVersionCenter(object sender, RoutedEventArgs e)
+    {
+        GoToVersionCenter = true;
+        Hide();
+    }
 
     private DatabaseEngineType SelectedEngine => EngineCombo.SelectedItem is ComboBoxItem { Tag: DatabaseEngineType e } ? e : DatabaseEngineType.MySql;
     private InstalledBinary? SelectedBinary => VersionCombo.SelectedItem is ComboBoxItem { Tag: InstalledBinary b } ? b : null;

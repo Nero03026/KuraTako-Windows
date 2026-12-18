@@ -21,7 +21,7 @@
       <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="8">
           <TextBlock Text="結束 KuraTako 時" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <RadioButtons x:Name="QuitBehaviorRadios" SelectionChanged="OnQuitBehaviorChanged">
+          <RadioButtons x:Name="QuitBehaviorRadios">
             <x:String>停止所有資料庫</x:String>
             <x:String>保持資料庫在背景執行（下次開啟時自動接管）</x:String>
           </RadioButtons>
@@ -31,7 +31,7 @@
       <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="8">
           <TextBlock Text="開啟 CLI 使用的終端機" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <ComboBox x:Name="TerminalCombo" SelectionChanged="OnTerminalChanged" MinWidth="280">
+          <ComboBox x:Name="TerminalCombo" MinWidth="280">
             <ComboBoxItem Content="Windows Terminal" Tag="wt.exe" />
             <ComboBoxItem Content="Windows PowerShell 視窗" Tag="powershell.exe" />
           </ComboBox>
@@ -41,14 +41,15 @@
       <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="8">
           <TextBlock Text="執行檔來源" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <ToggleSwitch x:Name="ScoopSwitch" Header="自動掃描 Scoop 安裝的資料庫" Toggled="OnScoopToggled" />
+          <ToggleSwitch x:Name="ScoopSwitch" Header="自動掃描 Scoop 安裝的資料庫" />
+          <ToggleSwitch x:Name="ScoopPromptSwitch" Header="啟動時若尚未安裝 Scoop，詢問是否安裝" />
         </StackPanel>
       </Border>
 
       <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="8">
           <TextBlock Text="資料目錄" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas" />
+          <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap" Opacity="0.85" />
           <TextBlock Text="所有實例的資料、設定與日誌都在這裡，不會寫入系統目錄或登錄檔，也不需要系統管理員權限。"
                      Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
           <Button Content="在檔案總管中開啟" Click="OnOpenDataDir" />

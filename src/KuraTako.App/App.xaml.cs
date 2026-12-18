@@ -26,6 +26,7 @@ public partial class App : Application
         _window.Activate();
         await State.InitializeAsync();
         if (State.Instances.FirstOrDefault() is { } first) _window.SelectInstance(first);
+        await _window.OfferScoopSetupAsync();
     }
 
     private static void WriteCrashLog(Exception? exception, string message)

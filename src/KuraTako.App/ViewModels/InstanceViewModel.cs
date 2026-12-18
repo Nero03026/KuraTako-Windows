@@ -23,7 +23,7 @@ public sealed class InstanceViewModel : ObservableObject
     public InstanceViewModel(DatabaseInstance instance, IEnumerable<string> initialLogs)
     {
         _instance = instance;
-        foreach (var line in initialLogs) Logs.Add(line);
+        foreach (var line in initialLogs) Logs.Add(new LogLine(line));
     }
 
     public DatabaseInstance Instance
@@ -55,6 +55,13 @@ public sealed class InstanceViewModel : ObservableObject
     public string ConnectionUrl => EngineDriver.For(_instance.Engine).ConnectionUrl(_instance);
     public string? CliCommand => EngineDriver.For(_instance.Engine).CliCommand(_instance);
     public bool HasCli => CliCommand is not null;
+
+    /// <summary>The CLI is looked up on disk each time; call after installing one (e.g. mongosh).</summary>
+    public void RefreshCli()
+    {
+        OnPropertyChanged(nameof(CliCommand));
+        OnPropertyChanged(nameof(HasCli));
+    }
 
     public InstanceStatus Status
     {
@@ -138,11 +145,11 @@ public sealed class InstanceViewModel : ObservableObject
         set => Set(ref _isTestingConnection, value);
     }
 
-    public ObservableCollection<string> Logs { get; } = [];
+    public ObservableCollection<LogLine> Logs { get; } = [];
 
     public void AppendLogs(IEnumerable<string> lines)
     {
-        foreach (var line in lines) Logs.Add(line);
+        foreach (var line in lines) Logs.Add(new LogLine(line));
         while (Logs.Count > InstanceProcessManager.MaxBufferedLines) Logs.RemoveAt(0);
     }
 
