@@ -22,7 +22,7 @@ powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1 -DryRun  
 - Tests run on Microsoft.Testing.Platform (opted in via `global.json`), so use `dotnet test --project …`, not the old VSTest syntax.
 - `KuraTako.App` cannot build on macOS/Linux: the WinUI XAML compiler is Windows-only, so `dotnet build` of the whole `.slnx` fails off Windows. Build `KuraTako.Core` and the tests individually there. There is no CI (no GitHub Actions, by the owner's choice), so build the App on Windows before merging.
 - The App needs an explicit `Platform` (`x64`/`ARM64`) and matching `-r win-x64`/`win-arm64`.
-- Set `KURATAKO_HOME` to a scratch folder when running the App during development, so settings and instances stay out of the real `%LOCALAPPDATA%\KuraTako`.
+- Set `KURATAKO_HOME` to a scratch folder when running the App during development, so settings and instances stay out of the real `%LOCALAPPDATA%\KuraTako`. Also set `KURATAKO_ENVIRONMENT_KEY` to a scratch HKCU subkey (e.g. `Software\KuraTako-Dev\Environment`) before trying "設為預設" for PHP / Node.js: it otherwise rewrites the real user PATH and `PHP_INI_SCAN_DIR`.
 - `TreatWarningsAsErrors` is on for every project (`Directory.Build.props`). Package versions are pinned centrally in `Directory.Packages.props`; `PackageReference` items carry no `Version`.
 
 ## Architecture

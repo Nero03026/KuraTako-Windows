@@ -73,6 +73,15 @@ public sealed partial class MainWindow : Window
 
     public void ShowVersionCenter() => Nav.SelectedItem = VersionCenterItem;
 
+    /// <summary>The Version Center's PHP and Node.js tab.</summary>
+    public void ShowRuntimeVersions()
+    {
+        _state.VersionCenterShowsRuntimes = true;
+        // Already showing the Version Center: open it again so it picks the tab.
+        if (ReferenceEquals(Nav.SelectedItem, VersionCenterItem)) ShowContent(new VersionCenterView(_state, this));
+        else ShowVersionCenter();
+    }
+
     /// <summary>Brings the window back from the notification area (or from being minimized) to the front.</summary>
     public void ShowAndActivate()
     {
@@ -158,7 +167,7 @@ public sealed partial class MainWindow : Window
     public async Task InstallWithScoopAsync(ScoopPackage? package)
     {
         if (_state.IsScoopBusy) { ShowVersionCenter(); return; }
-        if (package?.Runtime is { } runtime && !await RuntimeInstallDialog.ShowAsync(Content.XamlRoot, package, runtime)) return;
+        if (package?.Runtime is { } runtime && !await RuntimeInstallDialog.ShowAsync(Content.XamlRoot, package, runtime, _state.DefaultStatus(runtime)?.IsManaged == true)) return;
         if (!_state.IsScoopInstalled && !(await ScoopSetupDialog.ShowAsync(Content.XamlRoot, _state.ScoopInstallRoot, package, atStartup: false)).Install) return;
         ShowVersionCenter();
         await (package is null ? _state.InstallScoopAsync() : _state.InstallScoopPackageAsync(package));
