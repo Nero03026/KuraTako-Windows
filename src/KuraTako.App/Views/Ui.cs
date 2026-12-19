@@ -69,6 +69,16 @@ internal static class Ui
         Child = new TextBlock { Text = text, Style = Resource<Style>("CaptionTextBlockStyle") },
     };
 
+    /// <summary>A label and its explanation side by side, as in the dialogs that list what will change.</summary>
+    public static Grid Bullet(string label, string value)
+    {
+        var caption = Resource<Style>("CaptionTextBlockStyle");
+        return TwoCol(
+            new TextBlock { Text = label, Style = caption, Opacity = 0.65, TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = value, Style = caption, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            new GridLength(112), new GridLength(1, GridUnitType.Star));
+    }
+
     public static Button IconButton(string glyph, string label, RoutedEventHandler? onClick = null)
     {
         var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 14 }, Style = Resource<Style>("IconButtonStyle") };
@@ -96,13 +106,10 @@ internal static class Ui
 /// </summary>
 public static class RuntimeInstallDialog
 {
-    public static async Task<bool> ShowAsync(XamlRoot xamlRoot, ScoopPackage package, RuntimeType runtime)
+    /// <param name="hasDefault">KuraTako manages a default version of <paramref name="runtime"/>, which it puts back afterwards.</param>
+    public static async Task<bool> ShowAsync(XamlRoot xamlRoot, ScoopPackage package, RuntimeType runtime, bool hasDefault)
     {
-        var caption = Ui.Resource<Style>("CaptionTextBlockStyle");
-        Grid Bullet(string label, string value) => Ui.TwoCol(
-            new TextBlock { Text = label, Style = caption, Opacity = 0.65, TextWrapping = TextWrapping.Wrap },
-            new TextBlock { Text = value, Style = caption, TextWrapping = TextWrapping.Wrap },
-            new GridLength(112), new GridLength(1, GridUnitType.Star));
+        Grid Bullet(string label, string value) => Ui.Bullet(label, value);
 
         var details = runtime == RuntimeType.Php
             ? Ui.Stack(spacing: 8, children: [
@@ -116,13 +123,55 @@ public static class RuntimeInstallDialog
         var content = Ui.Stack(spacing: 16, children: [
             new TextBlock { Text = $"Scoop 安裝 {runtime.DisplayName()} 時，會變更目前使用者的環境設定：", TextWrapping = TextWrapping.Wrap },
             Ui.Card(details, "CardBackgroundFillColorSecondaryBrush", new Thickness(14, 12, 14, 12), radius: 6),
-            new TextBlock { Text = "從 KuraTako「開啟終端機」時，一律使用你選的版本，不受這些設定影響。", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 },
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, Opacity = 0.75,
+                Text = hasDefault
+                    ? $"你已在 KuraTako 設定預設的 {runtime.DisplayName()}：安裝完成後，KuraTako 會恢復這些設定，新開的終端機仍使用你選的預設版本。"
+                    : "從 KuraTako「開啟終端機」時，一律使用你選的版本，不受這些設定影響。",
+            },
         ]);
 
         var result = await Dialogs.ShowAsync(new ContentDialog
         {
             XamlRoot = xamlRoot, Content = content, Title = $"安裝 {package.DisplayName}？",
             PrimaryButtonText = "安裝", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
+        });
+        return result == ContentDialogResult.Primary;
+    }
+}
+
+/// <summary>
+/// Before the first default PHP or Node.js version: KuraTako's folder goes on the user PATH once, after which
+/// switching versions only re-points it.
+/// </summary>
+public static class RuntimeDefaultDialog
+{
+    public static async Task<bool> ShowAsync(XamlRoot xamlRoot, InstalledRuntime runtime, IReadOnlyList<string> pathEntries)
+    {
+        var type = runtime.Runtime;
+        var details = Ui.Stack(spacing: 8, children: [
+            Ui.Bullet("PATH", $"把 KuraTako 的資料夾加到最前面：\n{string.Join("\n", pathEntries)}\n" +
+                (type == RuntimeType.Node ? "這個資料夾指向你選的版本；其中的 bin 放 Scoop 版 Node.js 的 npm 全域套件指令。" : "這個資料夾指向你選的版本。")),
+        ]);
+        if (type == RuntimeType.Php)
+            details.Children.Add(Ui.Bullet("PHP_INI_SCAN_DIR", "設為這個資料夾的 cli 設定資料夾：Scoop 的 PHP 把 php.ini 放在那裡，其他 PHP 讀自己資料夾中的 php.ini。"));
+
+        var content = Ui.Stack(spacing: 16, children: [
+            new TextBlock { Text = "第一次設定預設版本時，KuraTako 會變更目前使用者的環境變數，之後切換版本都不用再改：", TextWrapping = TextWrapping.Wrap },
+            Ui.Card(details, "CardBackgroundFillColorSecondaryBrush", new Thickness(14, 12, 14, 12), radius: 6),
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, Opacity = 0.75,
+                Text = "現在已開啟的終端機與程式（例如 VS Code）要重新開啟一次，才會讀到新的 PATH；之後切換版本，已開啟的終端機也會立即生效。" +
+                       $"系統 PATH 中的 {type.DisplayName()} 仍然優先，KuraTako 會在版本中心列出來。",
+            },
+        ]);
+
+        var result = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = xamlRoot, Content = content, Title = $"把 {runtime.DisplayName} 設為預設？",
+            PrimaryButtonText = "設為預設", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
         });
         return result == ContentDialogResult.Primary;
     }

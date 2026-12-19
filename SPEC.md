@@ -95,11 +95,17 @@
 - **以指定版本開啟終端機** ✅（`RuntimeTerminal`）：只影響那個終端機，不變更任何環境變數。沿用 `Shell.OpenPowerShell`，可選擇起始資料夾。
   - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
   - PHP：有 `cli` 資料夾（Scoop 的套件）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。
-- **切換預設版本** 🔲（新開的終端機使用的版本）：取代 Laragon 的核心功能。
-  - ❓ 做法：建議由 KuraTako 管理 junction，`%LOCALAPPDATA%\KuraTako\runtimes\<php|node>\current` 指向選定的版本，第一次使用時加到使用者 PATH 最前面。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。另一個做法是 `scoop reset <套件>`，只支援 Scoop 套件，切換後也要重開終端機。
-  - **系統 PATH 優先**：Windows 的有效 PATH 是「系統 PATH + 使用者 PATH」，KuraTako 只能改使用者 PATH。官方 MSI 安裝的 Node.js，以及 Laragon 的「加入 PATH」，都寫在系統 PATH（開發機實測），會蓋過 KuraTako 的選擇。所以 KuraTako 要從登錄組出新終端機的有效 PATH（HKLM 唯讀 + HKCU），實際解析出會用到的 `php.exe`／`node.exe`；被蓋過時，列出要使用者自行清除的項目。KuraTako 不修改系統 PATH。
-  - 「目前預設」從實際的 PATH 推導，不另外存一份設定。Scoop 安裝或更新 PHP／Node.js 時，會把自己的 PATH 項目放回最前面並重設 `PHP_INI_SCAN_DIR`。由 KuraTako 執行的 Scoop 作業，完成後自動恢復；在 KuraTako 以外執行的，偵測到後提示使用者。
-  - 寫入 HKCU 的 PATH 時，不可用 `Environment.SetEnvironmentVariable(..., EnvironmentVariableTarget.User)`：它以 `REG_SZ` 寫入，會讓 `REG_EXPAND_SZ` 的 PATH 裡的 `%USERPROFILE%` 等變數失效。改用 Registry API 保留值的型別（讀取時用 `DoNotExpandEnvironmentNames`），再廣播 `WM_SETTINGCHANGE`。這屬於 Win32，放在 App 專案，Core 只定義介面。
+- **切換預設版本** ✅（新開的終端機使用的版本，`RuntimeDefaults`）：取代 Laragon 的核心功能。
+  - 做法：KuraTako 管理的 junction。`<資料根目錄>\runtimes\<php|node>\current` 指向選定的版本，第一次設定時（先以對話框說明）加到使用者 PATH 最前面；Node.js 另加 `current\bin`，Scoop 版 Node.js 的 npm 全域套件指令在那裡。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。沒有採用 `scoop reset <套件>`：它只支援 Scoop 套件，切換後也要重開終端機。
+  - Scoop 套件的 junction 指向它的 `current`，而不是版本資料夾，`scoop update` 後仍然有效。junction 以 `FSCTL_SET_REPARSE_POINT` 建立（`Platform/UserEnvironment.cs`）：symbolic link 需要系統管理員權限或開發人員模式，junction 不用；只能指向本機資料夾。
+  - PHP：使用者的 `PHP_INI_SCAN_DIR` 固定設為 `current\cli;current\cli\conf.d`，切換版本時不用改。Scoop 的 PHP 把 `php.ini` 放在 `cli`；其他建置沒有這個資料夾，PHP 會略過，改讀自己資料夾中的 `php.ini`。`PHPRC` 有設定時提示。
+  - PHP 與 Node.js 都設了預設時，兩者的資料夾一起排在使用者 PATH 最前面，彼此的順序不重要，不會互相推擠。
+  - 目前預設的版本不能移除（Scoop 移除或從清單移除都一樣），要先改設其他版本或取消預設。
+  - 取消預設：從使用者 PATH 移除 KuraTako 的資料夾並刪除 junction；`PHP_INI_SCAN_DIR` 改回新開的終端機會用到的 Scoop PHP（shim 指向的套件）的 `cli`，沒有的話刪除。
+  - 通知區域選單列出 PHP／Node.js 目前的預設版本，可直接切換；還沒設定預設時，改為開啟版本中心（第一次設定要先說明）。
+  - **系統 PATH 優先**：Windows 的有效 PATH 是「系統 PATH + 使用者 PATH」，KuraTako 只能改使用者 PATH。官方 MSI 安裝的 Node.js，以及 Laragon 的「加入 PATH」，都寫在系統 PATH（開發機實測），會蓋過 KuraTako 的選擇。所以 KuraTako 從登錄組出新終端機的有效 PATH（HKLM 唯讀 + HKCU），依 `PATHEXT` 逐一資料夾找出會用到的 `php`／`node`（Scoop 的 shim 另讀 `.shim` 檔找出實際的程式）；被蓋過時，列出要使用者自行清除的系統 PATH 項目。KuraTako 不修改系統 PATH。
+  - 「目前預設」從實際的 PATH 推導，不另外存一份設定。Scoop 安裝或更新 PHP／Node.js 時，會把自己的 PATH 項目放回最前面並重設 `PHP_INI_SCAN_DIR`。由 KuraTako 執行的 Scoop 作業，完成後自動恢復（失敗或取消時也會，Scoop 可能已經改了）；在 KuraTako 以外執行的，版本中心偵測到後提示，按「恢復」放回。
+  - 寫入 HKCU 的 PATH 時，不可用 `Environment.SetEnvironmentVariable(..., EnvironmentVariableTarget.User)`：它以 `REG_SZ` 寫入，會讓 `REG_EXPAND_SZ` 的 PATH 裡的 `%USERPROFILE%` 等變數失效。改用 Registry API 保留值的型別（讀取時用 `DoNotExpandEnvironmentNames`），再廣播 `WM_SETTINGCHANGE`。這屬於 Win32，放在 App 專案（`RegistryUserEnvironment`、`WindowsJunctions`），Core 只定義介面（`IUserEnvironment`、`IJunctions`）。
 - **VC++ 可轉散發套件** ✅：PHP 需要 VC++ runtime。它的安裝程式是 MSI（Scoop 的 `extras/vcredist2022`），需要系統管理員權限，所以 KuraTako 不代裝，只偵測並提供指引。執行 `php -v` 偵測版本時，若缺少 DLL，Windows 會跳出系統錯誤對話框（`0xC0000135`）：所以 KuraTako 只讀 PE 版本資訊。`System32\vcruntime140.dll` 不存在時，PHP 卡片顯示警告與 Microsoft 下載頁面的連結。❓ 版本太舊時的處理方式。
 - **ARM64** ✅：Node.js 有原生 arm64 建置；PHP 只有 x64／x86，在 ARM64 的 Windows 11 上以 x64 模擬執行。版本中心從 PE 標頭讀出架構，與 Windows 不同時標示出來。
 - **從 Laragon 搬遷** 🔲：「新增資料夾」已可加入 Laragon 的 PHP、Node.js 版本資料夾。
@@ -136,7 +142,7 @@
 - 歡迎頁 ✅：依目前狀態引導下一步：安裝 Scoop → 安裝資料庫 → 建立實例。MongoDB 實例找不到 `mongosh` 時，實例頁面提供「以 Scoop 安裝」。
 - 結束 App ✅：預設先優雅停止所有資料庫（顯示進度遮罩）再關閉；可改為「保持在背景執行」，下次開啟時接管。
 - 通知區域圖示（對應 MenuBarExtra）✅（`Platform/TrayIcon.cs`）：直接以 Win32 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`）實作，搭配隱藏的頂層視窗接收訊息，不使用 `H.NotifyIcon.WinUI`，少一個相依套件。
-  - 按一下圖示開啟視窗；右鍵選單（`TrackPopupMenuEx`）列出執行中數量、各實例（啟動／停止、重新啟動、複製連線網址、在 KuraTako 中開啟）、全部啟動／全部停止、開啟 KuraTako、版本中心、設定，以及「關店」。「保持在背景執行」模式另有「結束 KuraTako（資料庫繼續執行）」。
+  - 按一下圖示開啟視窗；右鍵選單（`TrackPopupMenuEx`）列出執行中數量、各實例（啟動／停止、重新啟動、複製連線網址、在 KuraTako 中開啟）、PHP 與 Node.js 的預設版本（可切換）、全部啟動／全部停止、開啟 KuraTako、版本中心、設定，以及「關店」。「保持在背景執行」模式另有「結束 KuraTako（資料庫繼續執行）」。
   - 選單跟隨系統深淺色：以 uxtheme 未公開的序號函式（135 `SetPreferredAppMode`、133、104、136）啟用 Win32 深色選單，與檔案總管相同；找不到這些函式時維持淺色。系統切換深淺色（`WM_SETTINGCHANGE` `ImmersiveColorSet`）時重新套用。
   - Explorer 重新啟動時（`TaskbarCreated`）重新加入圖示。Windows 11 預設把新圖示放在「^」隱藏區，使用者可拖到工作列上或在設定中釘選。
   - 通知：視窗隱藏時，資料庫異常結束、錯誤與 Scoop 作業完成會以圖示的通知（`NIF_INFO`，Windows 10/11 顯示為通知中心的訊息）告知。不可加 `NIIF_LARGE_ICON`：圖示不是大圖示尺寸時 Windows 會以 `ERROR_INCORRECT_SIZE` 拒絕整則通知。
@@ -168,4 +174,5 @@
 ## 8. 開發與疑難排解 ✅
 
 - 環境變數 `KURATAKO_HOME` 指定另一個資料根目錄（`settings.json` 與所有實例都在其中），開發與測試時不會動到 `%LOCALAPPDATA%\KuraTako`。
+- 環境變數 `KURATAKO_ENVIRONMENT_KEY` 指定 HKCU 下的另一個機碼（例如 `Software\KuraTako-Dev\Environment`），取代 `Environment` 存放使用者環境變數，也不廣播 `WM_SETTINGCHANGE`：測試「設為預設」時不會改到真正的 PATH。
 - 未處理的例外附加寫入資料根目錄的 `crash.log`。
