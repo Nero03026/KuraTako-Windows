@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### 新增
+- 版本中心新增「PHP 與 Node.js」分頁：列出 Scoop、自訂資料夾中的 PHP 與 Node.js 版本（PHP 標示 TS／NTS），可用 Scoop 一鍵安裝常用版本或移除。安裝前會先說明 Scoop 對使用者環境變數的變更
+- 「開啟終端機」：開啟使用指定 PHP 或 Node.js 版本的 PowerShell，也可選擇起始資料夾。只影響那個終端機，不變更 PATH 等環境變數；PHP 會讀那個版本自己的設定檔
+- 「新增資料夾」也可加入 PHP 與 Node.js 的版本資料夾（例如 Laragon 的 `bin\php\php-8.3.30-Win32-vs16-x64`）
+- 找不到 Visual C++ 可轉散發套件時，PHP 卡片會提示並提供 Microsoft 下載頁面的連結
+
 ## [0.2.0] - 2026-12-19
 
 ### 新增
