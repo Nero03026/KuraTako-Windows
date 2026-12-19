@@ -222,7 +222,7 @@ public sealed record AppSettings
 {
     public string? CustomDataDirectory { get; init; }
     public string? ManifestUrl { get; init; }
-    public string PreferredTerminal { get; init; } = "wt.exe";
+    /// <summary>The <see cref="KuraTako.Core.Engines.DatabaseClient.Id"/> "open with" uses unless another is picked.</summary>
     public string? PreferredDbClient { get; init; }
     public QuitBehavior QuitBehavior { get; init; } = QuitBehavior.StopAll;
     public bool AutoScanScoop { get; init; } = true;
@@ -232,27 +232,8 @@ public sealed record AppSettings
     /// <summary>Whether the one-time notice that KuraTako is still running in the notification area was shown.</summary>
     public bool TrayHintShown { get; init; }
     public IReadOnlyList<string> CustomBinaryDirectories { get; init; } = [];
-    /// <summary>Folders a project terminal was opened in, most recent first (<see cref="RecentProjects"/>).</summary>
-    public IReadOnlyList<string> RecentProjectFolders { get; init; } = [];
-}
-
-public static class RecentProjects
-{
-    public const int Limit = 5;
-
-    /// <summary>The list with <paramref name="folder"/> moved to the front, once, and the oldest beyond the limit dropped.</summary>
-    public static IReadOnlyList<string> Add(IReadOnlyList<string> folders, string folder) =>
-        [folder, .. folders.Where(f => !SameFolder(f, folder)).Take(Limit - 1)];
-
-    public static IReadOnlyList<string> Remove(IReadOnlyList<string> folders, string folder) =>
-        folders.Where(f => !SameFolder(f, folder)).ToList();
-
-    /// <summary>The folder's own name, or the whole path for a drive's root.</summary>
-    public static string Name(string folder) =>
-        Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } name ? name : folder;
-
-    private static bool SameFolder(string a, string b) =>
-        string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
+    /// <summary>Where the user pointed KuraTako to a database client it didn't find, by <see cref="KuraTako.Core.Engines.DatabaseClient.Id"/>.</summary>
+    public IReadOnlyDictionary<string, string> DatabaseClientPaths { get; init; } = new Dictionary<string, string>();
 }
 
 public sealed record RemoteManifest

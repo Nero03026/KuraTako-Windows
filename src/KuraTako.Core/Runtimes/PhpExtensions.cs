@@ -84,7 +84,48 @@ public static class PhpExtensions
     public static IReadOnlySet<string> Recommended { get; } = new HashSet<string>(
         ["pdo_mysql", "mysqli", "pdo_pgsql", "pdo_sqlite", "openssl", "mbstring", "curl", "zip", "fileinfo"], StringComparer.Ordinal);
 
+    /// <summary>
+    /// What Composer and frameworks such as Laravel need that PHP for Windows ships as a DLL (ctype, dom, pdo, tokenizer,
+    /// xml and the like are built in). A fresh Scoop PHP or official ZIP enables none of them.
+    /// </summary>
+    public static IReadOnlyList<string> Essential { get; } = ["openssl", "mbstring", "curl", "fileinfo"];
+
+    private static readonly string[] PdoDrivers = ["pdo_mysql", "pdo_pgsql", "pdo_sqlite"];
+
     public static string ConfigFile(string phpDirectory) => Path.Combine(phpDirectory, "cli", "conf.d", FileName);
+
+    /// <summary>
+    /// The <see cref="Essential"/> extensions this build ships but no ini file enables, plus its PDO drivers (as one
+    /// entry, <c>pdo_mysql／pdo_pgsql／pdo_sqlite</c>) when none of them is enabled: a project can't reach a database then.
+    /// </summary>
+    public static IReadOnlyList<string> MissingEssentials(PhpExtensionSettings settings)
+    {
+        var missing = settings.Extensions.Where(s => Essential.Contains(s.Extension.Name) && s.Available && !s.Enabled).Select(s => s.Extension.Name).ToList();
+        var drivers = settings.Extensions.Where(s => PdoDrivers.Contains(s.Extension.Name) && s.Available).ToList();
+        if (drivers.Count > 0 && !drivers.Any(d => d.Enabled)) missing.Add(string.Join("／", drivers.Select(d => d.Extension.Name)));
+        return missing;
+    }
+
+    /// <summary>
+    /// Adds <see cref="Recommended"/> to what KuraTako's file enables, keeping the extensions already chosen there.
+    /// Returns the catalog names that are now enabled and weren't before.
+    /// </summary>
+    public static IReadOnlyList<string> EnableRecommended(PhpExtensionSettings settings)
+    {
+        var chosen = settings.Extensions.Where(s => s.Selected).Select(s => s.Extension.Name).Concat(Recommended).ToHashSet(StringComparer.Ordinal);
+        Save(settings, chosen);
+        return settings.Extensions
+            .Where(s => Recommended.Contains(s.Extension.Name) && s.Available && !s.Enabled)
+            .Select(s => s.Extension.Name)
+            .ToList();
+    }
+
+    /// <summary>
+    /// For a PHP that was just installed: <see cref="EnableRecommended"/>, unless KuraTako's file is there already. Scoop
+    /// keeps it in the package's persisted <c>cli</c> folder, so a reinstall keeps what the user chose before.
+    /// </summary>
+    public static IReadOnlyList<string> EnableRecommendedForNewInstall(string phpDirectory) =>
+        File.Exists(ConfigFile(phpDirectory)) ? [] : EnableRecommended(Read(phpDirectory));
 
     /// <summary>
     /// The ini files PHP reads besides KuraTako's when KuraTako starts it, in PHP's order: the php.ini next to php.exe

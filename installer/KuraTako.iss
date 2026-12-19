@@ -91,7 +91,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 ; Rewording of the bundled translation: no half-width spaces around 「」, Taiwan wording, and line breaks at
-; punctuation (CJK labels otherwise wrap mid-word). Uninstalling never touches the data folder, so say so.
+; punctuation (CJK labels otherwise wrap mid-word). What the uninstall deletes besides the program is chosen on
+; a form after this confirmation (UninstallOptions.iss), so neither message promises it.
 [Messages]
 zhtw.SelectDirDesc=要將 [name] 安裝在哪裡？
 zhtw.SelectDirLabel3=安裝程式會將 [name] 安裝到下列資料夾。
@@ -102,15 +103,17 @@ zhtw.SelectTasksLabel2=選擇安裝 [name] 時要一併執行的工作，然後�
 zhtw.FinishedHeadingLabel=[name] 安裝完成
 zhtw.FinishedLabel=[name] 已安裝到您的電腦。%n之後可以從「開始」功能表開啟。
 zhtw.ClickFinish=按「完成」結束安裝程式。
-zhtw.ConfirmUninstall=確定要移除 %1 嗎？%n%n資料庫實例、設定與日誌會保留下來，不會被刪除。
-zhtw.UninstalledAll=%1 已從您的電腦移除。%n%n資料庫實例、設定與日誌仍保留在資料目錄，預設位置是：%n%%LOCALAPPDATA%%\KuraTako%n%n如果不再需要，可以手動刪除這個資料夾。
+zhtw.ConfirmUninstall=確定要移除 %1 嗎？%n%n接下來可以選擇是否一併刪除資料庫實例、設定等資料；預設都會保留。
+zhtw.UninstalledAll=%1 已從您的電腦移除。
 
 [CustomMessages]
 zhtw.AdditionalIcons=其他捷徑：
 zhtw.CloseAppBeforeUninstall=KuraTako 正在執行。%n%n請先結束 KuraTako，再按「重試」繼續解除安裝。
 
-; Offers to remove Scoop after uninstalling (default No). Outside [Code], where ";" does not start a comment.
+; After the confirmation, a form offers to delete the data folder, KuraTako's environment variables and Scoop
+; as well (all unticked). Outside [Code], where ";" does not start a comment.
 #include "ScoopRemoval.iss"
+#include "UninstallOptions.iss"
 
 [Code]
 // The uninstaller has no Restart Manager support (only Setup does, via CloseApplications), so it checks the

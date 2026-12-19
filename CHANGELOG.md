@@ -8,11 +8,21 @@
 ## [Unreleased]
 
 ### 新增
-- 專案終端機：選擇專案資料夾，依 `.nvmrc`、`.node-version`、`package.json` 的 `engines.node`、`.php-version` 與 `composer.json` 的 `require.php` 自動選擇 PHP 與 Node.js 版本，開啟只影響那個終端機的 PowerShell。沒有安裝符合的版本時仍會開啟並以預設版本代替，同時提示。最近開啟的專案列在版本中心與通知區域選單
-- 從官方網站下載 PHP 與 Node.js：版本中心的「從官方網站下載…」列出 windows.php.net 與 nodejs.org 的版本（PHP 可選 TS／NTS；Node.js 標示 LTS，可輸入版本篩選），確認與官方公布的 SHA-256 相符後放在 KuraTako 的資料夾。不需要 Scoop，也不變更環境變數；PHP 會一併啟用連線資料庫與 Composer 需要的擴充
+- 從官方網站下載 PHP 與 Node.js：版本中心的「從官方網站下載…」列出 windows.php.net 與 nodejs.org 的版本（PHP 可選 TS／NTS；Node.js 標示 LTS，可輸入版本篩選），確認與官方公布的 SHA-256 相符後放在 KuraTako 的資料夾。不需要 Scoop，也不變更環境變數；PHP 會一併啟用連線資料庫與 Composer 需要的擴充，並以 `php.ini-development` 建立 `php.ini`
+- 以 HeidiSQL 或 DBeaver 開啟資料庫：MySQL、MariaDB、PostgreSQL 實例頁面的「以 HeidiSQL 開啟」會帶入主機、Port、帳號與密碼直接連線，選單可改用 DBeaver；自動找出已安裝的工具（含 Scoop 與 Laragon 內附的 HeidiSQL），找不到時可指定位置。按鈕預設上次使用的工具
+- 版本中心的預設 PHP 與 Node.js 版本前面加上小皇冠 👑
+- 版本中心提示缺少 Composer 與 Laravel 所需擴充（`openssl`、`mbstring`、`curl`、`fileinfo`、PDO 驅動）的 PHP 版本，可一鍵「啟用建議的擴充」；以 KuraTako 經 Scoop 安裝的 PHP 也會自動啟用
+- 解除安裝時可勾選一併刪除 KuraTako 的資料目錄（資料庫實例、設定、日誌與下載的版本）、KuraTako 設定的環境變數，以及 Scoop（可再勾選刪除 persist 資料）。全部預設不勾，取代原本只詢問是否移除 Scoop 的對話框
+
+### 變更
+- 「開啟 CLI」與「開啟終端機」改由 Windows 的預設終端機應用程式開啟 Windows PowerShell，設定頁不再選擇終端機
+- 下載的作業卡片顯示解壓縮進度與經過時間，看得出防毒軟體掃描新檔案時仍在進行
 
 ### 修正
 - Scoop 作業完成時若正好在重新掃描，剛安裝的版本不會出現在版本中心：現在掃描結束後會再掃描一次
+- 「開啟 CLI」與「開啟終端機」在 Windows Terminal 的預設設定檔設為「以系統管理員身分執行」時什麼都沒開啟
+- 下載或安裝完成後，防毒軟體還在掃描新檔案時版本清單沒有更新，要重新啟動 KuraTako 才看得到：現在會自動再掃描幾次
+- 解除安裝時移除 Scoop 會在 `Codecs` 等資料夾「拒絕存取」而只移除一半：現在先解除 Scoop 設為唯讀的連結再移除，persist 資料照常保留；移除後一併清掉 Scoop 留在 PATH 的項目
 
 ## [0.2.0] - 2026-12-19
 
