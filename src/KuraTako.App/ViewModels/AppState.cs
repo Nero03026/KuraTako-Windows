@@ -254,6 +254,30 @@ public sealed class AppState : ObservableObject
         catch (InvalidOperationException e) { Notify(e.Message, isError: true); }
     }
 
+    /// <summary>Which bundled extensions <paramref name="php"/> loads; null, after a notice, when that can't be read.</summary>
+    public async Task<PhpExtensionSettings?> ReadPhpExtensionsAsync(InstalledRuntime php)
+    {
+        try { return await Task.Run(() => PhpExtensions.Read(php.RootDirectory)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Notify($"無法讀取 {php.DisplayName} 的設定：{e.Message}", isError: true);
+            return null;
+        }
+    }
+
+    public async Task SavePhpExtensionsAsync(InstalledRuntime php, PhpExtensionSettings settings, IReadOnlySet<string> chosen)
+    {
+        try
+        {
+            await Task.Run(() => PhpExtensions.Save(settings, chosen));
+            Notify($"已更新 {php.DisplayName} 的擴充，之後執行的 php 指令就會套用。");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Notify($"無法寫入 {settings.ConfigFile}：{e.Message}", isError: true);
+        }
+    }
+
     /// <summary>Removes the package from the user's Scoop (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
     public Task RemoveScoopPackageAsync(ScoopPackage package) =>
         RemovalFor(package) is { } removal ? RemoveAsync(removal, package.DisplayName, package.Runtime) : Task.CompletedTask;
