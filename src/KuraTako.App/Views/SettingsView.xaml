@@ -27,11 +27,8 @@
 
       <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="8">
-          <TextBlock Text="開啟 CLI 使用的終端機" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <ComboBox x:Name="TerminalCombo" MinWidth="280">
-            <ComboBoxItem Content="Windows Terminal" Tag="wt.exe" />
-            <ComboBoxItem Content="Windows PowerShell 視窗" Tag="powershell.exe" />
-          </ComboBox>
+          <TextBlock Text="開啟 CLI 與終端機" Style="{StaticResource BodyStrongTextBlockStyle}" />
+          <TextBlock Text="以 Windows 的預設終端機應用程式開啟 Windows PowerShell（Windows 11 預設為 Windows Terminal），不需要系統管理員權限。可在 Windows Terminal 的「設定 &gt; 啟動 &gt; 預設終端機應用程式」變更。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
 

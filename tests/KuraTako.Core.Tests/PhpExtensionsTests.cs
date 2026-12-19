@@ -139,6 +139,42 @@ public class PhpExtensionsTests
         Assert.False(PhpExtensions.Read(php).Extensions.Single(s => s.Extension.Name == "pdo_mysql").Enabled);
     }
 
+    [Fact]
+    public void NamesWhatComposerAndLaravelMissInAFreshScoopPhp()
+    {
+        // Scoop's php.ini is php.ini-production: every extension line commented out.
+        var php = Php("openssl", "mbstring", "curl", "fileinfo", "pdo_mysql", "pdo_sqlite", "zip", "intl");
+        Directory.CreateDirectory(Path.Combine(php, "cli"));
+        File.WriteAllText(Path.Combine(php, "cli", "php.ini"), "extension_dir = \"ext\"\n;extension=openssl\n;extension=mbstring\n;extension=pdo_mysql\n");
+
+        var fresh = PhpExtensions.Read(php);
+        Assert.Equal(["openssl", "mbstring", "curl", "fileinfo", "pdo_mysql／pdo_sqlite"], PhpExtensions.MissingEssentials(fresh));
+
+        // One already chosen stays; the recommended ones this build ships are added.
+        PhpExtensions.Save(fresh, Chosen("intl"));
+        Assert.Equal(["pdo_mysql", "pdo_sqlite", "openssl", "mbstring", "curl", "zip", "fileinfo"], PhpExtensions.EnableRecommended(PhpExtensions.Read(php)));
+        var enabled = PhpExtensions.Read(php);
+        Assert.Empty(PhpExtensions.MissingEssentials(enabled));
+        Assert.True(State(enabled, "intl").Selected);
+
+        // Any one PDO driver is enough.
+        PhpExtensions.Save(enabled, Chosen(PhpExtensions.Essential.Append("pdo_sqlite").ToArray()));
+        Assert.Empty(PhpExtensions.MissingEssentials(PhpExtensions.Read(php)));
+    }
+
+    [Fact]
+    public void ANewInstallKeepsAnEarlierChoice()
+    {
+        var php = Php("openssl", "mbstring");
+        Assert.Equal(["openssl", "mbstring"], PhpExtensions.EnableRecommendedForNewInstall(php));
+        Assert.True(State(PhpExtensions.Read(php), "openssl").Selected);
+
+        // Reinstalled with the persisted cli folder (and KuraTako's file in it): what the user unticked stays off.
+        PhpExtensions.Save(PhpExtensions.Read(php), Chosen("openssl"));
+        Assert.Empty(PhpExtensions.EnableRecommendedForNewInstall(php));
+        Assert.False(State(PhpExtensions.Read(php), "mbstring").Selected);
+    }
+
     /// <summary>A PHP folder whose ext folder ships the given extensions.</summary>
     private static string Php(params string[] extensions)
     {

@@ -149,7 +149,56 @@ public class RuntimeReleasesTests
         Assert.Equal(Path.Combine(paths.BinDirectory, "node", "26.15.1"), folder);
         Assert.True(File.Exists(Path.Combine(folder, "node.exe")));
         Assert.True(File.Exists(Path.Combine(folder, "node_modules", "npm", "npmrc")));
-        Assert.Equal([RuntimeDownloadStage.Checksum, RuntimeDownloadStage.Downloading, RuntimeDownloadStage.Verifying, RuntimeDownloadStage.Extracting], stages);
+        Assert.Equal([RuntimeDownloadStage.Checksum, RuntimeDownloadStage.Downloading, RuntimeDownloadStage.Verifying, RuntimeDownloadStage.Extracting, RuntimeDownloadStage.Finishing], stages);
+    }
+
+    [Fact]
+    public async Task GivesADownloadedPhpAPhpIniFromTheDevelopmentTemplate()
+    {
+        var paths = new StoragePaths(TestData.TempDirectory());
+        const string template = "[PHP]\r\nvariables_order = \"GPCS\"\r\n;extension_dir = \"ext\"\r\n;extension=openssl\r\n";
+        var zip = Zip(("php.exe", 10), ("ext/php_openssl.dll", 10), ("ext/php_mbstring.dll", 10), ("extras/", 0));
+        zip = AddText(zip, "php.ini-development", template);
+        var release = Php(Sha256(zip));
+        var http = new StubHandler { [release.Urls[0].AbsoluteUri] = zip };
+        List<RuntimeDownloadProgress> reports = [];
+
+        var folder = await new RuntimeInstaller(paths, new HttpClient(http)).InstallAsync(release, new SyncProgress(reports.Add),
+            phpExtensions: PhpExtensions.Recommended, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(template, File.ReadAllText(Path.Combine(folder, "php.ini")));
+        Assert.True(Directory.Exists(Path.Combine(folder, "extras")));
+        // The template only comments extension_dir out, so KuraTako's file still sets it.
+        Assert.Equal(PhpExtensions.Render(true, ["php_openssl.dll", "php_mbstring.dll"]), File.ReadAllText(PhpExtensions.ConfigFile(folder)));
+        // Extracting reports the uncompressed size done.
+        var extracting = reports.Where(r => r.Stage == RuntimeDownloadStage.Extracting).ToList();
+        Assert.Equal(30 + template.Length, extracting[^1].Total);
+        Assert.Equal(extracting[^1].Total, extracting[^1].Received);
+        Assert.Equal(RuntimeDownloadStage.Finishing, reports[^1].Stage);
+
+        // A php.ini of its own is kept.
+        var own = TestData.TempDirectory();
+        File.WriteAllText(Path.Combine(own, "php.ini"), "; mine");
+        File.WriteAllText(Path.Combine(own, "php.ini-development"), template);
+        Assert.False(RuntimeInstaller.CreatePhpIni(own));
+        Assert.Equal("; mine", File.ReadAllText(Path.Combine(own, "php.ini")));
+    }
+
+    [Fact]
+    public async Task RefusesAnEntryOutsideTheFolder()
+    {
+        var paths = new StoragePaths(TestData.TempDirectory());
+        var zip = Zip(("php.exe", 10), ("../../escaped.txt", 10));
+        var release = Php(Sha256(zip));
+        var http = new StubHandler { [release.Urls[0].AbsoluteUri] = zip };
+        var installer = new RuntimeInstaller(paths, new HttpClient(http));
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => installer.InstallAsync(release, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains("資料夾以外", e.Message);
+        Assert.False(File.Exists(Path.Combine(paths.BaseDirectory, "cache", "escaped.txt")));
+        Assert.False(File.Exists(Path.Combine(paths.DownloadsDirectory, "escaped.txt")));
+        Assert.False(Directory.Exists(installer.TargetDirectory(release)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(paths.DownloadsDirectory));
     }
 
     [Fact]
@@ -247,6 +296,19 @@ public class RuntimeReleasesTests
                 using var stream = archive.CreateEntry(name, CompressionLevel.NoCompression).Open();
                 stream.Write(RandomNumberGenerator.GetBytes(size));
             }
+        }
+        return buffer.ToArray();
+    }
+
+    /// <summary>The archive with one more entry holding <paramref name="text"/>.</summary>
+    private static byte[] AddText(byte[] zip, string name, string text)
+    {
+        using var buffer = new MemoryStream();
+        buffer.Write(zip);
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            using var writer = new StreamWriter(archive.CreateEntry(name, CompressionLevel.NoCompression).Open(), new System.Text.UTF8Encoding(false));
+            writer.Write(text);
         }
         return buffer.ToArray();
     }

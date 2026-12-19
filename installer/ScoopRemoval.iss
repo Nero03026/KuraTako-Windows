@@ -1,8 +1,7 @@
 [CustomMessages]
-; Included by KuraTako.iss. Uninstalling KuraTako offers to remove the user's Scoop too ("scoop uninstall scoop"),
-; which KuraTako may have installed for its databases. Scoop also serves software unrelated to KuraTako, so the
-; question lists what it holds and defaults to No; silent uninstalls keep Scoop.
-zhtw.RemoveScoopPrompt=要一併移除 Scoop 嗎？%n%n位置：%1%n%2%n%n移除 Scoop 會一併移除所有以 Scoop 安裝的程式，包括 KuraTako 以外的軟體；各程式的保留資料（persist 資料夾）會留下。KuraTako 的資料庫實例存放在自己的資料目錄，不受影響。%n%n如果還有其他用途需要 Scoop，請選「否」。
+; Included by KuraTako.iss. The uninstaller's options (UninstallOptions.iss) offer to remove the user's Scoop too
+; ("scoop uninstall scoop"), which KuraTako may have installed for its databases. Scoop also serves software
+; unrelated to KuraTako, so the option lists what it holds and starts unticked; silent uninstalls keep Scoop.
 zhtw.RemoveScoopApps=以 Scoop 安裝的程式（%1 個）：%2
 zhtw.RemoveScoopAppsSome=以 Scoop 安裝的程式共 %1 個，包括：%2
 zhtw.RemoveScoopNoApps=目前沒有以 Scoop 安裝的程式。
@@ -93,10 +92,14 @@ end;
 // The script first waits until nothing runs from the Scoop folder (Scoop would otherwise delete some apps and
 // then stop at a locked one), opening Task Manager to end them and waiting until they are fully gone, then answers Scoop's own "Are you sure? (yN)"
 // with yes, since the user already did. Exit codes: 0 removed, 1 not (fully) removed, 2 the user kept Scoop.
-function WriteScoopRemovalScript(const Root, Path: String): Boolean;
+// Purge also deletes the persisted data ("scoop uninstall scoop -p").
+function WriteScoopRemovalScript(const Root, Path: String; const Purge: Boolean): Boolean;
 var
   Lines: TArrayOfString;
+  Uninstall: String;
 begin
+  Uninstall := '& $scoop uninstall scoop';
+  if Purge then Uninstall := Uninstall + ' -p';
   AddLine(Lines, '$ErrorActionPreference = ''Continue''');
   AddLine(Lines, '$Host.UI.RawUI.WindowTitle = ' + PowerShellLiteral(CustomMessage('ScoopScriptTitle')));
   AddLine(Lines, '$root = ' + PowerShellLiteral(Root));
@@ -126,8 +129,27 @@ begin
   AddLine(Lines, '  if ([Console]::ReadLine() -match ''^\s*n'') { exit ' + IntToStr(ScoopScriptSkipped) + ' }');
   AddLine(Lines, '}');
   AddLine(Lines, 'Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptRemoving')));
+  // Scoop marks its links read-only: each app's "current" and the persist links into ..\persist. "scoop uninstall
+  // scoop" deletes every app without unlinking them first (bin\uninstall.ps1 calls neither unlink_persist_data nor
+  // unlink_current on the right folder), so Remove-Item stops at the first one with "access denied" and leaves
+  // Scoop half removed. Unlink them here, never looking inside a link, so the persisted data they point to stays
+  // unless purged. Without "current", Scoop finds each app's version from its version folder.
+  AddLine(Lines, '$attrib = Join-Path $env:SystemRoot ''System32\attrib.exe''');
+  AddLine(Lines, 'function Remove-ScoopLink($item) {');
+  AddLine(Lines, '  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {');
+  AddLine(Lines, '    & $attrib -R /L $item.FullName | Out-Null');
+  AddLine(Lines, '    try { if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName) } else { [IO.File]::Delete($item.FullName) } }');
+  AddLine(Lines, '    catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }');
+  AddLine(Lines, '  } elseif ($item.PSIsContainer) {');
+  AddLine(Lines, '    foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) { Remove-ScoopLink $child }');
+  AddLine(Lines, '  }');
+  AddLine(Lines, '}');
+  // Scoop itself runs from apps\scoop: left to "scoop uninstall scoop".
+  AddLine(Lines, 'foreach ($app in @(Get-ChildItem -LiteralPath (Join-Path $root ''apps'') -Force -ErrorAction SilentlyContinue)) {');
+  AddLine(Lines, '  if ($app.Name -ne ''scoop'') { Remove-ScoopLink $app }');
+  AddLine(Lines, '}');
   AddLine(Lines, 'function global:Read-Host { ''y'' }');
-  AddLine(Lines, '& $scoop uninstall scoop');
+  AddLine(Lines, Uninstall);
   AddLine(Lines, 'if (Test-Path -LiteralPath (Join-Path $root ''apps'')) {');
   AddLine(Lines, '  Write-Host ''''');
   AddLine(Lines, '  Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptFailed')) + ' -ForegroundColor Yellow');
@@ -139,18 +161,24 @@ begin
   Result := SaveStringsToUTF8File(Path, Lines, False);
 end;
 
-procedure OfferScoopRemoval();
+function HasUserScoop(): Boolean;
+begin
+  Result := FileExists(ScoopScriptPath(UserScoopRoot()));
+end;
+
+// Runs "scoop uninstall scoop" in a PowerShell window the user can follow; the user has chosen to. Returns
+// whether Scoop is gone, its apps folder included.
+function RemoveScoop(const Purge: Boolean): Boolean;
 var
   Root, Script: String;
   ResultCode: Integer;
 begin
+  Result := False;
   Root := UserScoopRoot();
   if not FileExists(ScoopScriptPath(Root)) then Exit;
-  if SuppressibleMsgBox(FmtMessage(CustomMessage('RemoveScoopPrompt'), [Root, DescribeScoopApps(Root)]),
-    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then Exit;
 
   Script := ExpandConstant('{tmp}\remove-scoop.ps1');
-  if not WriteScoopRemovalScript(Root, Script) then
+  if not WriteScoopRemovalScript(Root, Script, Purge) then
   begin
     SuppressibleMsgBox(FmtMessage(CustomMessage('ScoopRemovalFailed'), [Root]), mbError, MB_OK, IDOK);
     Exit;
@@ -163,17 +191,14 @@ begin
 
   // Scoop deletes itself along with the other apps before it gives up on a locked one; only a complete
   // removal takes the apps folder away.
-  if (ResultCode = 0) and not DirExists(AddBackslash(Root) + 'apps') then
-    SuppressibleMsgBox(FmtMessage(CustomMessage('ScoopRemoved'), [Root]), mbInformation, MB_OK, IDOK)
+  Result := (ResultCode = 0) and not DirExists(AddBackslash(Root) + 'apps');
+  if Result then
+  begin
+    // Purged, nothing of Scoop is left to point at.
+    if not Purge then SuppressibleMsgBox(FmtMessage(CustomMessage('ScoopRemoved'), [Root]), mbInformation, MB_OK, IDOK);
+  end
   else if ResultCode = ScoopScriptSkipped then
     SuppressibleMsgBox(CustomMessage('ScoopKept'), mbInformation, MB_OK, IDOK)
   else
     SuppressibleMsgBox(FmtMessage(CustomMessage('ScoopRemovalFailed'), [Root]), mbError, MB_OK, IDOK);
-end;
-
-<event('CurUninstallStepChanged')>
-procedure OfferScoopRemovalAfterUninstall(CurUninstallStep: TUninstallStep);
-begin
-  // After KuraTako's own files are gone, so nothing of KuraTako can still hold a Scoop file open.
-  if CurUninstallStep = usPostUninstall then OfferScoopRemoval();
 end;

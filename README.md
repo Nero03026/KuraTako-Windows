@@ -17,7 +17,7 @@
 - `KuraTako-<版本>-win-x64-setup.exe`：一般 Intel／AMD 電腦
 - `KuraTako-<版本>-win-arm64-setup.exe`：ARM 電腦（例如 Snapdragon）
 
-安裝不需要系統管理員權限，程式會裝到 `%LOCALAPPDATA%\Programs\KuraTako` 並建立開始功能表捷徑，可在「設定 → 應用程式」解除安裝。解除安裝不會刪除資料庫實例與設定（`%LOCALAPPDATA%\KuraTako`），最後會詢問是否一併移除 Scoop（預設保留）。
+安裝不需要系統管理員權限，程式會裝到 `%LOCALAPPDATA%\Programs\KuraTako` 並建立開始功能表捷徑，可在「設定 → 應用程式」解除安裝。解除安裝時可勾選是否一併刪除資料庫實例與設定（`%LOCALAPPDATA%\KuraTako`）、KuraTako 設定的環境變數與 Scoop，預設都保留。
 
 關閉視窗時 KuraTako 會縮到工作列右下角的通知區域，資料庫繼續執行（Windows 11 可能放在「^」裡，可拖到工作列上）；要停止所有資料庫並結束，請按「關店」。安裝程式尚未簽章，SmartScreen 若顯示「Windows 已保護您的電腦」，請按「其他資訊」→「仍要執行」。
 
