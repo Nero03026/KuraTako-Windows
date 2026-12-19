@@ -12,6 +12,8 @@
 - 以 HeidiSQL 或 DBeaver 開啟資料庫：MySQL、MariaDB、PostgreSQL 實例頁面的「以 HeidiSQL 開啟」會帶入主機、Port、帳號與密碼直接連線，選單可改用 DBeaver；自動找出已安裝的工具（含 Scoop 與 Laragon 內附的 HeidiSQL），找不到時可指定位置。按鈕預設上次使用的工具
 - 版本中心的預設 PHP 與 Node.js 版本前面加上小皇冠 👑
 - 版本中心提示缺少 Composer 與 Laravel 所需擴充（`openssl`、`mbstring`、`curl`、`fileinfo`、PDO 驅動）的 PHP 版本，可一鍵「啟用建議的擴充」；以 KuraTako 經 Scoop 安裝的 PHP 也會自動啟用
+- 在版本中心移除 Scoop：「已安裝 Scoop」提示列的「移除 Scoop…」會移除 Scoop 與它安裝的所有套件（可勾選一併刪除 persist 資料），先結束從 Scoop 執行的程式、取消指向 Scoop 的預設版本，完成後清掉 Scoop 留在 PATH 的項目
+- 在版本中心結束執行中的 PHP 與 Node.js：PHP 與 Node.js 卡片列出執行中的程式（例如 `php artisan serve`、`npm run dev`）與它們的 PID、Port，可個別或全部結束，不必開啟工作管理員
 - 解除安裝時可勾選一併刪除 KuraTako 的資料目錄（資料庫實例、設定、日誌與下載的版本）、KuraTako 設定的環境變數，以及 Scoop（可再勾選刪除 persist 資料）。全部預設不勾，取代原本只詢問是否移除 Scoop 的對話框
 
 ### 變更
@@ -23,6 +25,7 @@
 - 「開啟 CLI」與「開啟終端機」在 Windows Terminal 的預設設定檔設為「以系統管理員身分執行」時什麼都沒開啟
 - 下載或安裝完成後，防毒軟體還在掃描新檔案時版本清單沒有更新，要重新啟動 KuraTako 才看得到：現在會自動再掃描幾次
 - 解除安裝時移除 Scoop 會在 `Codecs` 等資料夾「拒絕存取」而只移除一半：現在先解除 Scoop 設為唯讀的連結再移除，persist 資料照常保留；移除後一併清掉 Scoop 留在 PATH 的項目
+- 在版本中心移除 PHP、Node.js 或資料庫版本時，若還有程式從那個版本執行，Scoop 會以「it may be in use」中止而只移除一半：現在確認對話框會列出這些程式，結束後再移除
 - 解除安裝時移除 Scoop 或刪除資料目錄，若有經由 KuraTako 預設版本執行的 `node.exe`／`php.exe`（例如 `php artisan serve`、`npm run dev`）仍在執行，原本偵測不到而在「拒絕存取」中止：現在會列出這些程式的 PID 與佔用的 Port，確認後自動結束再刪除
 
 ## [0.2.0] - 2026-12-19

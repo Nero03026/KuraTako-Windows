@@ -5,6 +5,7 @@ using KuraTako.App.Platform;
 using KuraTako.App.ViewModels;
 using KuraTako.Core.Binaries;
 using KuraTako.Core.Models;
+using KuraTako.Core.Processes;
 using KuraTako.Core.Runtimes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -24,6 +25,10 @@ public sealed partial class VersionCenterView : UserControl
     private InstallJob? _job;
     /// <summary>Ticks the elapsed time while a job runs.</summary>
     private readonly DispatcherTimer _jobClock = new() { Interval = TimeSpan.FromSeconds(1) };
+    /// <summary>Lists the running PHP and Node.js programs again while their tab is shown.</summary>
+    private readonly DispatcherTimer _programsClock = new() { Interval = TimeSpan.FromSeconds(5) };
+    /// <summary>Where each runtime card lists its running programs, filled again without rebuilding the page.</summary>
+    private readonly Dictionary<RuntimeType, StackPanel> _programHosts = [];
 
     public VersionCenterView(AppState state, MainWindow window)
     {
@@ -31,6 +36,7 @@ public sealed partial class VersionCenterView : UserControl
         _window = window;
         InitializeComponent();
         _jobClock.Tick += (_, _) => UpdateJobElapsed();
+        _programsClock.Tick += async (_, _) => { if (ShowsRuntimes) await _state.RefreshRuntimeProgramsAsync(); };
         Loaded += (_, _) =>
         {
             _state.PropertyChanged += OnStateChanged;
@@ -39,6 +45,8 @@ public sealed partial class VersionCenterView : UserControl
             AttachJob();
             // PATH may have changed while the page was not shown (Scoop in a terminal, an installer).
             _ = _state.RefreshDefaultsAsync();
+            if (ShowsRuntimes) _ = _state.RefreshRuntimeProgramsAsync();
+            _programsClock.Start();
         };
         Unloaded += (_, _) =>
         {
@@ -47,6 +55,7 @@ public sealed partial class VersionCenterView : UserControl
             _state.Runtimes.CollectionChanged -= OnBinariesChanged;
             DetachJob();
             _jobClock.Stop();
+            _programsClock.Stop();
         };
         // Selecting the tab renders the page (OnKindChanged).
         KindBar.SelectedItem = _state.VersionCenterShowsRuntimes ? RuntimesTab : DatabasesTab;
@@ -60,6 +69,7 @@ public sealed partial class VersionCenterView : UserControl
         if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsJobRunning) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)
             or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault) or nameof(AppState.Settings) or nameof(AppState.PhpMissingExtensions)) Render();
         if (e.PropertyName == nameof(AppState.Job)) AttachJob();
+        if (e.PropertyName == nameof(AppState.RuntimePrograms)) FillProgramHosts();
     }
 
     private void OnBinariesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Render();
@@ -68,6 +78,7 @@ public sealed partial class VersionCenterView : UserControl
     {
         _state.VersionCenterShowsRuntimes = ShowsRuntimes;
         Render();
+        if (ShowsRuntimes) _ = _state.RefreshRuntimeProgramsAsync();
     }
 
     private void Render()
@@ -78,6 +89,7 @@ public sealed partial class VersionCenterView : UserControl
             ? "本機的 PHP 與 Node.js 版本。「開啟終端機」只讓那個終端機使用選定的版本，不會變更 PATH 等環境變數。"
             : "本機的資料庫執行檔，可供多個實例共用；仍有實例使用的版本無法移除。";
         EngineList.Children.Clear();
+        _programHosts.Clear();
         if (ShowsRuntimes) foreach (var runtime in Enum.GetValues<RuntimeType>()) EngineList.Children.Add(BuildRuntimeCard(runtime));
         else foreach (var engine in Enum.GetValues<DatabaseEngineType>()) EngineList.Children.Add(BuildEngineCard(engine));
     }
@@ -88,7 +100,17 @@ public sealed partial class VersionCenterView : UserControl
         if (!_state.Settings.AutoScanScoop)
             (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Informational, "Scoop 掃描已關閉", "可在「設定」中重新開啟；用下方按鈕安裝時也會自動開啟。");
         else if (_state.IsScoopInstalled || _state.ScoopRoots.Count > 0)
+        {
             (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Success, "已安裝 Scoop", $"掃描位置：{string.Join("、", _state.ScoopRoots.DefaultIfEmpty(_state.ScoopInstallRoot))}");
+            // Only the user's own Scoop: removing the global one needs administrator rights.
+            if (_state.IsScoopInstalled)
+            {
+                var remove = new Button { Content = "移除 Scoop…", IsEnabled = !_state.IsJobRunning };
+                ToolTipService.SetToolTip(remove, _state.IsJobRunning ? "另一項安裝或移除作業正在進行" : $"移除 {_state.ScoopInstallRoot} 的 Scoop 與它安裝的所有套件");
+                remove.Click += async (_, _) => await ConfirmRemoveScoopAsync();
+                ScoopInfo.ActionButton = remove;
+            }
+        }
         else
         {
             (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Informational, "尚未安裝 Scoop", "Scoop 是不需要系統管理員權限的套件管理工具，安裝後即可在下方一鍵安裝資料庫、PHP 與 Node.js 的各個版本。");
@@ -127,6 +149,10 @@ public sealed partial class VersionCenterView : UserControl
         if (_state.DefaultStatus(runtime) is { } status) foreach (var element in DefaultStatusElements(status)) stack.Children.Add(element);
 
         foreach (var r in runtimes) stack.Children.Add(BuildRuntimeRow(r));
+        var programs = new StackPanel { Spacing = 8 };
+        _programHosts[runtime] = programs;
+        FillPrograms(runtime, programs);
+        stack.Children.Add(programs);
         if (PackagesExpander(ScoopCatalog.For(runtime).ToList(), runtimes.Count > 0) is { } expander) stack.Children.Add(expander);
         return Ui.Card(stack);
     }
@@ -476,13 +502,120 @@ public sealed partial class VersionCenterView : UserControl
         else message = $"會刪除這個資料夾：\n{removal.Directory}";
         if (!runtime) message += "\n\n實例的資料存放在 KuraTako 的資料目錄，不受影響。";
         else if (removal.Kind == BinaryRemovalKind.ScoopUninstall) message += "\n\nScoop 會保留這個套件存在 persist 資料夾的設定與資料（例如 php.ini、npm 全域套件），重新安裝時沿用。";
+        // A running program can't be deleted: Scoop would stop half-way with "it may be in use".
+        var programs = await _state.ProgramsUsingAsync(removal.Directory);
+        if (programs.Count > 0) message += "\n\n" + ProgramsToEnd(programs, "這個版本");
 
         var answer = await Dialogs.ShowAsync(new ContentDialog
         {
-            XamlRoot = XamlRoot, Title = unfinished ? "移除未完成的安裝？" : $"移除 {label}？", PrimaryButtonText = "移除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            XamlRoot = XamlRoot, Title = unfinished ? "移除未完成的安裝？" : $"移除 {label}？", PrimaryButtonText = programs.Count > 0 ? "結束程式並移除" : "移除",
+            CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            Content = Scrolling(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }),
         });
-        if (answer == ContentDialogResult.Primary) await remove();
+        if (answer != ContentDialogResult.Primary) return;
+        if (programs.Count > 0 && !await _state.EndProgramsAsync(programs)) return;
+        await remove();
+    }
+
+    /// <summary>The programs a removal ends first, for its confirmation.</summary>
+    private static string ProgramsToEnd(IReadOnlyList<RunningProgram> programs, string from) =>
+        $"下列程式從{from}執行，會先結束（例如 php artisan serve、npm run dev 等開發伺服器會停止）：\n" +
+        string.Join("\n", programs.Select(p => $"•  {p.Describe()}　{p.Title}"));
+
+    private static ScrollViewer Scrolling(UIElement content) => new() { Content = content, MaxHeight = 420, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+
+    private async Task ConfirmRemoveScoopAsync()
+    {
+        var plan = await _state.PlanScoopRemovalAsync();
+        if (plan.Instances.Count > 0)
+        {
+            await Dialogs.ShowAsync(new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = "無法移除 Scoop", CloseButtonText = "確定", DefaultButton = ContentDialogButton.Close,
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = "下列實例使用 Scoop 安裝的資料庫：\n" + string.Concat(plan.Instances.Select(u => $"\n•  {u.Name}（{u.Subtitle}）")) +
+                           "\n\n請先刪除這些實例，再移除 Scoop。",
+                },
+            });
+            return;
+        }
+        var message = "會以 Scoop 自己的移除程式，移除 Scoop 與它安裝的所有套件" +
+                      (plan.Apps.Count > 0 ? $"（{plan.Apps.Count} 個：{string.Join("、", plan.Apps)}）" : string.Empty) +
+                      $"，以及它加到 PATH 的資料夾。\n\n位置：{plan.Root}";
+        if (plan.Defaults.Count > 0)
+            message += $"\n\n預設的 {string.Join(" 與 ", plan.Defaults.Select(r => r.DisplayName()))} 是 Scoop 安裝的版本，會一併取消預設。";
+        if (plan.Programs.Count > 0) message += "\n\n" + ProgramsToEnd(plan.Programs, " Scoop ");
+        message += "\n\n實例的資料存放在 KuraTako 的資料目錄，不受影響。";
+        var purge = new CheckBox { Content = "一併刪除 Scoop 保存的資料（persist 資料夾，例如 php.ini、npm 全域套件）" };
+        var answer = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = "移除 Scoop？", PrimaryButtonText = plan.Programs.Count > 0 ? "結束程式並移除" : "移除",
+            CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            Content = Ui.Stack(spacing: 12, children:
+            [
+                Scrolling(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }),
+                purge,
+            ]),
+        });
+        if (answer == ContentDialogResult.Primary) await _state.RemoveScoopAsync(plan, purge.IsChecked == true);
+    }
+
+    private void FillProgramHosts()
+    {
+        foreach (var (runtime, host) in _programHosts) FillPrograms(runtime, host);
+    }
+
+    /// <summary>The PHP or Node.js programs running now (dev servers and the like), each with a button to end it, as Task Manager would.</summary>
+    private void FillPrograms(RuntimeType runtime, StackPanel host)
+    {
+        host.Children.Clear();
+        var programs = _state.RuntimePrograms.Where(p => RunningPrograms.RuntimeOf(p.ImagePath) == runtime).ToList();
+        host.Visibility = programs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (programs.Count == 0) return;
+        var endAll = new Button { Content = "全部結束" };
+        AutomationProperties.SetName(endAll, $"結束所有執行中的 {runtime.DisplayName()} 程式");
+        endAll.Click += async (_, _) => await ConfirmEndAllAsync(runtime, programs);
+        var title = new TextBlock { Text = $"執行中的 {runtime.DisplayName()} 程式（{programs.Count}）", Style = Ui.Resource<Style>("BodyStrongTextBlockStyle"), VerticalAlignment = VerticalAlignment.Center };
+        host.Children.Add(Ui.TwoCol(title, endAll, new GridLength(1, GridUnitType.Star), GridLength.Auto));
+        foreach (var program in programs) host.Children.Add(BuildProgramRow(program));
+    }
+
+    private Grid BuildProgramRow(RunningProgram program)
+    {
+        var title = new TextBlock { Text = program.Title, TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true };
+        ToolTipService.SetToolTip(title, program.CommandLine ?? program.ImagePath);
+        var detail = new TextBlock
+        {
+            Text = $"PID {program.Id}" + (program.Ports.Count > 0 ? $" · Port {string.Join("、", program.Ports)}" : string.Empty) + $" · {program.ImagePath}",
+            Style = Ui.Resource<Style>("CaptionTextBlockStyle"), Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true,
+        };
+        var end = new Button { Content = "結束" };
+        ToolTipService.SetToolTip(end, "結束這個程式與它啟動的程式，如同在工作管理員結束工作");
+        AutomationProperties.SetName(end, $"結束 {program.Describe()}");
+        end.Click += async (_, _) =>
+        {
+            end.IsEnabled = false;
+            await _state.EndProgramsAsync([program]);
+            end.IsEnabled = true;
+        };
+        return Ui.TwoCol(Ui.Stack(spacing: 2, children: [title, detail]), end, new GridLength(1, GridUnitType.Star), GridLength.Auto);
+    }
+
+    private async Task ConfirmEndAllAsync(RuntimeType runtime, IReadOnlyList<RunningProgram> programs)
+    {
+        var answer = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = $"結束所有執行中的 {runtime.DisplayName()} 程式？", PrimaryButtonText = "全部結束", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            Content = Scrolling(new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Text = "下列程式與它們啟動的程式會立即結束，如同在工作管理員結束工作；未儲存的資料會遺失：\n" +
+                       string.Concat(programs.Select(p => $"\n•  {p.Describe()}　{p.Title}")),
+            }),
+        });
+        if (answer == ContentDialogResult.Primary) await _state.EndProgramsAsync(programs);
     }
 
     private void AttachJob()
