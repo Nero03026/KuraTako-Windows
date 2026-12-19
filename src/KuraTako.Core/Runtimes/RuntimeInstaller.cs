@@ -6,9 +6,19 @@ using KuraTako.Core.Storage;
 
 namespace KuraTako.Core.Runtimes;
 
-public enum RuntimeDownloadStage { Checksum, Downloading, Verifying, Extracting }
+public enum RuntimeDownloadStage
+{
+    Checksum,
+    Downloading,
+    Verifying,
+    Extracting,
+    /// <summary>Extracted: checking the files, setting up php.ini, and moving the folder into place, which waits while
+    /// antivirus software still holds the new files.</summary>
+    Finishing,
+}
 
-/// <param name="Total">The size the server announced, when it did.</param>
+/// <param name="Received">Bytes downloaded, or extracted (uncompressed).</param>
+/// <param name="Total">The size the server announced, when it did; while extracting, the uncompressed size.</param>
 public readonly record struct RuntimeDownloadProgress(RuntimeDownloadStage Stage, long Received = 0, long? Total = null);
 
 /// <summary>
@@ -62,19 +72,22 @@ public sealed class RuntimeInstaller(StoragePaths paths, HttpClient http)
                 throw new InvalidDataException($"下載的檔案與官方公布的 SHA-256 不符，可能不完整或遭到竄改，已刪除。預期 {expected}，實際 {actual}。");
             log?.Invoke($"SHA-256 與官方公布的相符：{actual}");
 
-            progress?.Report(new(RuntimeDownloadStage.Extracting));
             var extracted = Path.Combine(staging, "files");
             log?.Invoke("解壓縮…");
-            // Refuses entries that would land outside the folder.
-            await ZipFile.ExtractToDirectoryAsync(zip, extracted, overwriteFiles: false, cancellationToken);
+            await ExtractAsync(zip, extracted, progress, cancellationToken);
+            progress?.Report(new(RuntimeDownloadStage.Finishing));
             var root = ContentRoot(extracted);
             var executable = release.Runtime.Metadata().Executable;
             if (!File.Exists(Path.Combine(root, executable))) throw new InvalidDataException($"壓縮檔中沒有 {executable}，不是預期的 {release.DisplayName}。");
-            if (release.Runtime == RuntimeType.Php && phpExtensions is { Count: > 0 })
+            if (release.Runtime == RuntimeType.Php)
             {
-                var settings = PhpExtensions.Read(root);
-                PhpExtensions.Save(settings, phpExtensions);
-                log?.Invoke($"啟用擴充：{string.Join("、", PhpExtensions.FilesToEnable(settings, phpExtensions))}");
+                if (CreatePhpIni(root)) log?.Invoke("以 php.ini-development 建立 php.ini（開發用的預設值）");
+                if (phpExtensions is { Count: > 0 })
+                {
+                    var settings = PhpExtensions.Read(root);
+                    PhpExtensions.Save(settings, phpExtensions);
+                    log?.Invoke($"啟用擴充：{string.Join("、", PhpExtensions.FilesToEnable(settings, phpExtensions))}");
+                }
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
@@ -138,6 +151,50 @@ public sealed class RuntimeInstaller(StoragePaths paths, HttpClient http)
             progress?.Report(new(RuntimeDownloadStage.Downloading, received, total));
             return Convert.ToHexStringLower(sha.GetHashAndReset());
         }
+    }
+
+    /// <summary>
+    /// Extracts the ZIP entry by entry, reporting how much is done: with antivirus software scanning every new file,
+    /// this can take minutes. Entries that would land outside the folder are refused, as ZipFile.ExtractToDirectory does.
+    /// </summary>
+    private static async Task ExtractAsync(string zip, string destination, IProgress<RuntimeDownloadProgress>? progress, CancellationToken cancellationToken)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar;
+        Directory.CreateDirectory(root);
+        await using var archive = await ZipFile.OpenReadAsync(zip, cancellationToken);
+        var total = archive.Entries.Sum(e => e.Length);
+        long done = 0, reported = 0;
+        progress?.Report(new(RuntimeDownloadStage.Extracting, 0, total));
+        foreach (var entry in archive.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = Path.GetFullPath(Path.Combine(root, entry.FullName));
+            if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"壓縮檔中的「{entry.FullName}」會解壓縮到資料夾以外，已停止。");
+            // A folder's entry has no name.
+            if (entry.Name.Length == 0) { Directory.CreateDirectory(path); continue; }
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await entry.ExtractToFileAsync(path, overwrite: false, cancellationToken);
+            done += entry.Length;
+            if (done - reported >= ReportEvery) { progress?.Report(new(RuntimeDownloadStage.Extracting, done, total)); reported = done; }
+        }
+        progress?.Report(new(RuntimeDownloadStage.Extracting, done, total));
+    }
+
+    /// <summary>
+    /// The official ZIP has no php.ini, only the two templates. Without one PHP runs on built-in defaults, among them
+    /// <c>variables_order = "EGPCS"</c>, which fills <c>$_ENV</c>: Laravel's <c>artisan serve</c> then starts its server
+    /// without every variable in <c>$_ENV</c> it doesn't pass through, <c>PHP_INI_SCAN_DIR</c> included, so the site
+    /// runs without KuraTako's extensions. Both templates set <c>"GPCS"</c>; the development one also shows errors, as
+    /// Laragon does. Returns whether a php.ini was made.
+    /// </summary>
+    public static bool CreatePhpIni(string phpDirectory)
+    {
+        var ini = Path.Combine(phpDirectory, "php.ini");
+        var template = Path.Combine(phpDirectory, "php.ini-development");
+        if (File.Exists(ini) || !File.Exists(template)) return false;
+        File.Copy(template, ini);
+        return true;
     }
 
     /// <summary>The folder holding the files: Node.js's ZIP has them in one top folder (<c>node-v22.24.0-win-x64</c>), PHP's at its root.</summary>

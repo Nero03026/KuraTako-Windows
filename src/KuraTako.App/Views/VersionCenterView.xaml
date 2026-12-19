@@ -42,7 +42,10 @@
               <FontIcon x:Name="JobIcon" FontSize="18" Visibility="Collapsed" />
             </Grid>
             <StackPanel Grid.Column="1" Spacing="2">
-              <TextBlock x:Name="JobTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock x:Name="JobTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                <TextBlock x:Name="JobElapsed" VerticalAlignment="Center" Opacity="0.6" Style="{StaticResource CaptionTextBlockStyle}" />
+              </StackPanel>
               <TextBlock x:Name="JobStatus" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.75" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
             </StackPanel>
             <Button x:Name="JobButton" Grid.Column="2" VerticalAlignment="Top" Click="OnJobButton" />

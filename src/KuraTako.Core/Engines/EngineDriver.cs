@@ -351,7 +351,8 @@ public sealed class EngineDriver(DatabaseEngineType engine)
         return (admin, await RunQuietlyAsync(new(admin, ["--no-defaults", "-h", "127.0.0.1", "-P", PortStr(instance), "-u", User(instance), .. tail]) { Environment = env }, ct).ConfigureAwait(false));
     }
 
-    private string User(DatabaseInstance instance) => string.IsNullOrEmpty(instance.Options.Username) ? Meta.DefaultUsername ?? string.Empty : instance.Options.Username;
+    /// <summary>The user to connect as: the instance's own, otherwise the engine's default (root, postgres).</summary>
+    public string User(DatabaseInstance instance) => string.IsNullOrEmpty(instance.Options.Username) ? Meta.DefaultUsername ?? string.Empty : instance.Options.Username;
     private static string PortStr(DatabaseInstance instance) => instance.Port.ToString(CultureInfo.InvariantCulture);
     private static int MemcachedMemoryMb(DatabaseInstance instance) => Math.Max(16, instance.Options.MemoryLimitMb);
     private static string RequireExecutable(string path) => File.Exists(path) ? path : throw EngineException.BinaryNotFound(path);

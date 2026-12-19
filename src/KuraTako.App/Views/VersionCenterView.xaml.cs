@@ -22,12 +22,15 @@ public sealed partial class VersionCenterView : UserControl
     private readonly AppState _state;
     private readonly MainWindow _window;
     private InstallJob? _job;
+    /// <summary>Ticks the elapsed time while a job runs.</summary>
+    private readonly DispatcherTimer _jobClock = new() { Interval = TimeSpan.FromSeconds(1) };
 
     public VersionCenterView(AppState state, MainWindow window)
     {
         _state = state;
         _window = window;
         InitializeComponent();
+        _jobClock.Tick += (_, _) => UpdateJobElapsed();
         Loaded += (_, _) =>
         {
             _state.PropertyChanged += OnStateChanged;
@@ -43,6 +46,7 @@ public sealed partial class VersionCenterView : UserControl
             _state.Binaries.CollectionChanged -= OnBinariesChanged;
             _state.Runtimes.CollectionChanged -= OnBinariesChanged;
             DetachJob();
+            _jobClock.Stop();
         };
         // Selecting the tab renders the page (OnKindChanged).
         KindBar.SelectedItem = _state.VersionCenterShowsRuntimes ? RuntimesTab : DatabasesTab;
@@ -54,7 +58,7 @@ public sealed partial class VersionCenterView : UserControl
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsJobRunning) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)
-            or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault) or nameof(AppState.Settings)) Render();
+            or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault) or nameof(AppState.Settings) or nameof(AppState.PhpMissingExtensions)) Render();
         if (e.PropertyName == nameof(AppState.Job)) AttachJob();
     }
 
@@ -74,56 +78,8 @@ public sealed partial class VersionCenterView : UserControl
             ? "本機的 PHP 與 Node.js 版本。「開啟終端機」只讓那個終端機使用選定的版本，不會變更 PATH 等環境變數。"
             : "本機的資料庫執行檔，可供多個實例共用；仍有實例使用的版本無法移除。";
         EngineList.Children.Clear();
-        if (ShowsRuntimes)
-        {
-            EngineList.Children.Add(BuildProjectCard());
-            foreach (var runtime in Enum.GetValues<RuntimeType>()) EngineList.Children.Add(BuildRuntimeCard(runtime));
-        }
+        if (ShowsRuntimes) foreach (var runtime in Enum.GetValues<RuntimeType>()) EngineList.Children.Add(BuildRuntimeCard(runtime));
         else foreach (var engine in Enum.GetValues<DatabaseEngineType>()) EngineList.Children.Add(BuildEngineCard(engine));
-    }
-
-    /// <summary>Terminals for a project folder, with the versions its files ask for (<see cref="ProjectVersions"/>).</summary>
-    private Border BuildProjectCard()
-    {
-        var pick = new Button { Content = "選擇專案資料夾…" };
-        ToolTipService.SetToolTip(pick, "選擇專案資料夾，以專案指定的 PHP 與 Node.js 版本開啟終端機");
-        pick.Click += async (_, _) =>
-        {
-            var result = await new Microsoft.Windows.Storage.Pickers.FolderPicker(_window.AppWindow.Id).PickSingleFolderAsync();
-            if (result is not null) await _state.OpenProjectTerminalAsync(result.Path);
-        };
-        var header = Ui.TwoCol(
-            Ui.Stack(spacing: 4, children: [
-                new TextBlock { Text = "專案終端機", Style = Ui.Resource<Style>("SubtitleTextBlockStyle") },
-                new TextBlock
-                {
-                    Text = "依專案的 .nvmrc、.node-version、package.json 的 engines.node、.php-version 與 composer.json 的 require.php 選擇版本，" +
-                           "找不到時往上層資料夾找；專案沒有指定的，使用預設版本。",
-                    TextWrapping = TextWrapping.Wrap, Opacity = 0.75,
-                },
-            ]),
-            pick, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 12);
-
-        var stack = Ui.Stack(spacing: 6, children: [header]);
-        foreach (var folder in _state.Settings.RecentProjectFolders) stack.Children.Add(BuildRecentProjectRow(folder));
-        return Ui.Card(stack);
-    }
-
-    private Grid BuildRecentProjectRow(string folder)
-    {
-        var name = RecentProjects.Name(folder);
-        var info = Ui.Stack(spacing: 2, children: [
-            new TextBlock { Text = name, Style = Ui.Resource<Style>("BodyStrongTextBlockStyle") },
-            new TextBlock { Text = folder, Style = Ui.Resource<Style>("CaptionTextBlockStyle"), Opacity = 0.65, IsTextSelectionEnabled = true, TextTrimming = TextTrimming.CharacterEllipsis },
-        ]);
-        var open = new Button { Content = "開啟終端機" };
-        ToolTipService.SetToolTip(open, "以這個專案指定的版本開啟終端機");
-        AutomationProperties.SetName(open, $"在 {name} 開啟終端機");
-        open.Click += async (_, _) => await _state.OpenProjectTerminalAsync(folder);
-        var forget = Ui.IconButton("\uE711", "從最近的專案移除（不會刪除檔案）", (_, _) => _state.ForgetRecentProject(folder));
-        AutomationProperties.SetName(forget, $"從最近的專案移除 {name}");
-        var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, open, forget);
-        return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
     }
 
     private void RenderScoopInfo()
@@ -376,7 +332,15 @@ public sealed partial class VersionCenterView : UserControl
             Ui.Badge(runtime.PackageName is { } pkg ? $"Scoop · {pkg}" : runtime.Source.BadgeTitle()),
         ]);
         var isDefault = _state.DefaultRuntime(runtime.Runtime) == runtime;
-        if (isDefault) title.Children.Insert(1, Ui.Badge("預設", "SystemFillColorSuccessBackgroundBrush"));
+        if (isDefault)
+        {
+            title.Children.Insert(1, Ui.Badge("預設", "SystemFillColorSuccessBackgroundBrush"));
+            // A small crown before the version marks the default at a glance.
+            var crown = new TextBlock { Text = "👑", FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+            ToolTipService.SetToolTip(crown, $"預設版本：新開的終端機使用 {runtime.DisplayName}");
+            AutomationProperties.SetName(crown, "預設版本");
+            title.Children.Insert(0, crown);
+        }
         if (runtime.Build is { } build) title.Children.Add(Ui.Badge(build));
         // Only when it differs from Windows itself: an x86 build, or x64 emulated on ARM64.
         if (runtime.Architecture is { } arch && arch != RuntimeInformation.OSArchitecture) title.Children.Add(Ui.Badge(arch.ToString().ToLowerInvariant()));
@@ -385,6 +349,8 @@ public sealed partial class VersionCenterView : UserControl
             title,
             new TextBlock { Text = runtime.RootDirectory, Style = Ui.Resource<Style>("CaptionTextBlockStyle"), Opacity = 0.65, IsTextSelectionEnabled = true, TextTrimming = TextTrimming.CharacterEllipsis },
         ]);
+        if (runtime.Runtime == RuntimeType.Php && _state.PhpMissingExtensions.TryGetValue(runtime.RootDirectory, out var missing))
+            info.Children.Add(MissingExtensionsRow(runtime, missing));
 
         var inFolder = new MenuFlyoutItem { Text = "在資料夾中開啟…", Icon = new FontIcon { Glyph = "\uE838" } };
         inFolder.Click += async (_, _) => await OpenTerminalInFolderAsync(runtime);
@@ -417,6 +383,24 @@ public sealed partial class VersionCenterView : UserControl
         if (_state.RemovalFor(runtime) is { } removal)
             actions.Children.Add(RemoveButton(removal, runtime.DisplayName, () => _state.RemoveRuntimeAsync(runtime), runtime: true));
         return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
+    }
+
+    /// <summary>
+    /// Warns that a PHP lacks what Composer and Laravel need (a fresh Scoop PHP enables no extension), with the fix one
+    /// click away.
+    /// </summary>
+    private StackPanel MissingExtensionsRow(InstalledRuntime php, IReadOnlyList<string> missing)
+    {
+        var text = $"未啟用 {string.Join("、", missing)}，Composer 與 Laravel 等專案無法執行";
+        var enable = new HyperlinkButton { Content = "啟用建議的擴充", Padding = new Thickness(4, 0, 4, 0) };
+        AutomationProperties.SetName(enable, $"為 {php.DisplayName} 啟用建議的擴充");
+        enable.Click += async (_, _) => { enable.IsEnabled = false; await _state.EnableRecommendedPhpExtensionsAsync(php); };
+        var row = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center,
+            new FontIcon { Glyph = "\uE7BA", FontSize = 12, Foreground = Ui.Resource<Brush>("SystemFillColorCautionBrush") },
+            new TextBlock { Text = text, Style = Ui.Resource<Style>("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center },
+            enable);
+        AutomationProperties.SetName(row, text);
+        return row;
     }
 
     private async Task EditPhpExtensionsAsync(InstalledRuntime php)
@@ -541,6 +525,8 @@ public sealed partial class VersionCenterView : UserControl
         JobLogExpander.Header = $"{job.Verb}過程";
         JobStatus.Text = job.Status;
         JobStatus.MaxLines = job.IsRunning ? 1 : 3;
+        UpdateJobElapsed();
+        if (job.IsRunning && IsLoaded) _jobClock.Start(); else _jobClock.Stop();
         JobRing.IsActive = job.IsRunning;
         JobRing.Visibility = JobProgress.Visibility = job.IsRunning ? Visibility.Visible : Visibility.Collapsed;
         JobProgress.IsIndeterminate = job.Percent is null;
@@ -555,6 +541,16 @@ public sealed partial class VersionCenterView : UserControl
         };
         JobIcon.Foreground = Ui.Resource<Brush>(brush);
         if (job.State == InstallJobState.Failed) JobLogExpander.IsExpanded = true;
+    }
+
+    /// <summary>
+    /// How long the job has run: extracting, and the antivirus scan of the new files after it, can take minutes with
+    /// little else changing, so a clock that moves shows it hasn't stalled.
+    /// </summary>
+    private void UpdateJobElapsed()
+    {
+        if (_job is not { } job) { _jobClock.Stop(); return; }
+        JobElapsed.Text = job.IsRunning ? $"已經過 {Format.Duration(job.Elapsed)}" : $"共 {Format.Duration(job.Elapsed)}";
     }
 
     private void OnJobButton(object sender, RoutedEventArgs e)
