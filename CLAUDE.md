@@ -22,7 +22,7 @@ powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1 -DryRun  
 - Tests run on Microsoft.Testing.Platform (opted in via `global.json`), so use `dotnet test --project …`, not the old VSTest syntax.
 - `KuraTako.App` cannot build on macOS/Linux: the WinUI XAML compiler is Windows-only, so `dotnet build` of the whole `.slnx` fails off Windows. Build `KuraTako.Core` and the tests individually there. There is no CI (no GitHub Actions, by the owner's choice), so build the App on Windows before merging.
 - The App needs an explicit `Platform` (`x64`/`ARM64`) and matching `-r win-x64`/`win-arm64`.
-- Set `KURATAKO_HOME` to a scratch folder when running the App during development, so settings and instances stay out of the real `%LOCALAPPDATA%\KuraTako`.
+- Set `KURATAKO_HOME` to a scratch folder when running the App during development, so settings and instances stay out of the real `%LOCALAPPDATA%\KuraTako`. Also set `KURATAKO_ENVIRONMENT_KEY` to a scratch HKCU subkey (e.g. `Software\KuraTako-Dev\Environment`) before trying "設為預設" for PHP / Node.js: it otherwise rewrites the real user PATH and `PHP_INI_SCAN_DIR`.
 - `TreatWarningsAsErrors` is on for every project (`Directory.Build.props`). Package versions are pinned centrally in `Directory.Packages.props`; `PackageReference` items carry no `Version`.
 
 ## Architecture
@@ -39,4 +39,5 @@ powershell -ExecutionPolicy Bypass -File installer/Publish-Release.ps1 -DryRun  
 
 - Zero-admin and loopback-only are hard rules: no Windows services, no HKLM writes, configs bind `127.0.0.1`.
 - Conventional Commits (`feat:`, `fix:`, `docs:` …); messages may be in Chinese. Keep `CHANGELOG.md` `[Unreleased]` updated.
-- Releasing: set `<Version>` in `Directory.Build.props`, move the `[Unreleased]` entries under `## [x.y.z] - <date>` (and update the link references at the end of `CHANGELOG.md`), merge, then on an up-to-date clean `main` run `installer/Publish-Release.ps1` (`-DryRun` builds only). It creates the GitHub Release and its tag `v<Version>` with `gh`; don't add GitHub Actions workflows.
+- Branches: `develop` is where all work lands. Branch off `develop`, open the PR with `gh pr create --base develop` (GitHub's default branch is still `main`, so the base must be given), merge it with a merge commit and delete the branch. Never merge a change straight into `main`: it only receives `develop` for a release.
+- Releasing: set `<Version>` in `Directory.Build.props`, move the `[Unreleased]` entries under `## [x.y.z] - <date>` (and update the link references at the end of `CHANGELOG.md`) and merge that into `develop`, then merge `develop` into `main`; on an up-to-date clean `main` run `installer/Publish-Release.ps1` (`-DryRun` builds only). It creates the GitHub Release and its tag `v<Version>` with `gh`; don't add GitHub Actions workflows.

@@ -59,7 +59,10 @@ public class BinaryScannerTests
     {
         // Every catalog package except client tools must be picked up by the scanner after installing it.
         foreach (var package in ScoopCatalog.All.Where(p => p.Name != "mongosh"))
+        {
             Assert.Equal(package.Engine, DatabaseEngineTypeExtensions.MatchScoopApp(package.Name));
+            Assert.Equal(package.Runtime, RuntimeTypeExtensions.MatchScoopApp(package.Name));
+        }
         Assert.All(ScoopCatalog.All, p => Assert.Contains($"scoop install ", p.InstallCommand));
         Assert.Equal("scoop bucket add versions; scoop install versions/mysql57", ScoopCatalog.All.Single(p => p.Name == "mysql57").InstallCommand);
     }
@@ -75,6 +78,8 @@ public class BinaryScannerTests
         TestData.Touch(Path.Combine(scoop, "apps", "mysql-workbench", "current"), @"bin\mysqld.exe"); // not a server package
         Directory.CreateDirectory(Path.Combine(scoop, "apps", "redis", "current")); // no executable
         Directory.CreateDirectory(Path.Combine(scoop, "apps", "memcached")); // no current
+        var failed = Path.Combine(scoop, "apps", "mariadb", "current"); // install failed before Scoop saved the manifest
+        TestData.Touch(failed, @"bin\mariadbd.exe");
 
         var binary = Assert.Single(new BinaryScanner(new StoragePaths(TestData.TempDirectory())).ScanScoop(scoop));
         Assert.Equal(DatabaseEngineType.PostgreSql, binary.Engine);
@@ -82,6 +87,24 @@ public class BinaryScannerTests
         Assert.Equal(BinarySource.Scoop, binary.Source);
         Assert.Equal("postgresql16", binary.PackageName);
         Assert.Equal(Path.Combine(pg, @"bin\psql.exe"), binary.ClientBinaryPath);
+    }
+
+    [Fact]
+    public async Task PicksUpAScoopInstallOnceScoopHasFinishedIt()
+    {
+        var scoop = TestData.TempDirectory();
+        var scanner = new BinaryScanner(new StoragePaths(TestData.TempDirectory()));
+        var current = Path.Combine(scoop, "apps", "mariadb", "current");
+        TestData.Touch(current, @"bin\mariadbd.exe");
+        Assert.Empty(await scanner.ScanAsync([scoop], [], TestContext.Current.CancellationToken));
+
+        // Finishing (or repairing) an install writes inside apps\mariadb only, so the apps folder's own time stays the same.
+        var appsTime = Directory.GetLastWriteTimeUtc(Path.Combine(scoop, "apps"));
+        File.WriteAllText(Path.Combine(current, "scoop-manifest.json"), """{ "version": "13.1.2" }""");
+        Directory.SetLastWriteTimeUtc(Path.Combine(scoop, "apps"), appsTime);
+        var binary = Assert.Single(await scanner.ScanAsync([scoop], [], TestContext.Current.CancellationToken));
+        Assert.Equal("13.1.2", binary.Version);
+        Assert.Equal("mariadb", binary.PackageName);
     }
 
     [Fact]
@@ -156,12 +179,67 @@ public class BinaryScannerTests
         var path = string.Join(Path.PathSeparator, ["relative\\dir", $"\"{onPath}\"", ""]);
 
         Assert.Equal(pathClient, StandaloneClients.Find(DatabaseEngineType.MongoDb, [scoop], path));
-        var scoopClient = TestData.Touch(Path.Combine(scoop, "apps", "mongosh", "current", "bin"), "mongosh.exe");
+        var mongosh = Path.Combine(scoop, "apps", "mongosh", "current");
+        var scoopClient = TestData.Touch(Path.Combine(mongosh, "bin"), "mongosh.exe");
+        Assert.Equal(pathClient, StandaloneClients.Find(DatabaseEngineType.MongoDb, [scoop], path)); // install not finished
+        File.WriteAllText(Path.Combine(mongosh, "scoop-manifest.json"), """{ "version": "2.5.0" }""");
         Assert.Equal(scoopClient, StandaloneClients.Find(DatabaseEngineType.MongoDb, [scoop], path));
 
         Assert.Null(StandaloneClients.Find(DatabaseEngineType.MongoDb, [TestData.TempDirectory()], string.Empty));
         Assert.Null(StandaloneClients.Find(DatabaseEngineType.Redis, [scoop], path));
     }
+
+    [Fact]
+    public void RemovalDependsOnWhereTheBinaryCameFrom()
+    {
+        var scoop = TestData.TempDirectory();
+        var paths = new StoragePaths(TestData.TempDirectory());
+        InstalledBinary Binary(BinarySource source, string root, string? package = null) => new()
+        {
+            Engine = DatabaseEngineType.MariaDb, Version = "13.1.2", Source = source, RootDirectory = root,
+            ServerBinaryPath = Path.Combine(root, @"bin\mariadbd.exe"), PackageName = package,
+        };
+
+        var mariaDir = Path.Combine(scoop, "apps", "mariadb");
+        var scoopBinary = Binary(BinarySource.Scoop, Path.Combine(mariaDir, "13.1.2"), "mariadb");
+        var removal = BinaryRemoval.For(scoopBinary, scoop, paths);
+        Assert.Equal(new BinaryRemoval(BinaryRemovalKind.ScoopUninstall, mariaDir, scoop, "mariadb"), removal);
+
+        // Scoop keeps the previous version after an update: uninstalling removes both, and either blocks it.
+        Directory.CreateDirectory(Path.Combine(mariaDir, "11.4.10"));
+        Directory.CreateDirectory(Path.Combine(mariaDir, "13.1.2"));
+        Directory.CreateDirectory(Path.Combine(mariaDir, "current"));
+        Assert.Equal(["11.4.10", "13.1.2"], removal!.ScoopVersions());
+        Assert.True(removal.IsUsedBy(Instance(Path.Combine(mariaDir, "11.4.10"))));
+        Assert.True(removal.IsUsedBy(Instance(Path.Combine(mariaDir, "current"))));
+        Assert.False(removal.IsUsedBy(Instance(Path.Combine(scoop, "apps", "mariadb103", "10.3.39"))));
+
+        // The global Scoop (administrator rights) and anything not under apps\<package> are left alone.
+        Assert.Null(BinaryRemoval.For(Binary(BinarySource.Scoop, Path.Combine(TestData.TempDirectory(), "apps", "mariadb", "13.1.2"), "mariadb"), scoop, paths));
+        Assert.Null(BinaryRemoval.For(scoopBinary with { PackageName = null }, scoop, paths));
+        Assert.Null(BinaryRemoval.For(scoopBinary with { PackageName = ".." }, scoop, paths));
+        Assert.Null(BinaryRemoval.For(scoopBinary with { RootDirectory = mariaDir }, scoop, paths));
+
+        var managed = Path.Combine(paths.BinDirectory, "mariadb", "13.1.2");
+        Assert.Equal(BinaryRemovalKind.DeleteFolder, BinaryRemoval.For(Binary(BinarySource.ManagedDownload, managed), scoop, paths)?.Kind);
+        Assert.Null(BinaryRemoval.For(Binary(BinarySource.ManagedDownload, paths.BinDirectory), scoop, paths));
+        Assert.Null(BinaryRemoval.For(Binary(BinarySource.ManagedDownload, TestData.TempDirectory()), scoop, paths));
+
+        var custom = TestData.TempDirectory();
+        Assert.Equal(new BinaryRemoval(BinaryRemovalKind.ForgetFolder, custom), BinaryRemoval.For(Binary(BinarySource.Custom, custom), scoop, paths));
+        Assert.Empty(BinaryRemoval.For(Binary(BinarySource.Custom, custom), scoop, paths)!.ScoopVersions());
+
+        // A failed install lists no binary, but removes the same way, and instances inside it block it the same way.
+        Assert.Equal(removal, BinaryRemoval.ForScoopPackage("mariadb", scoop));
+        Assert.Null(BinaryRemoval.ForScoopPackage("..", scoop));
+        Assert.Null(BinaryRemoval.ForScoopPackage("mariadb'; rm -r ~", scoop));
+    }
+
+    private static DatabaseInstance Instance(string root) => new()
+    {
+        Id = Guid.NewGuid(), Name = "x", Engine = DatabaseEngineType.MariaDb, Version = "1", BinarySource = BinarySource.Scoop,
+        BinaryRootPath = root, ServerBinaryPath = Path.Combine(root, @"bin\mariadbd.exe"), Port = 3306,
+    };
 
     private static bool TryCreateDirectoryLink(string link, string target)
     {

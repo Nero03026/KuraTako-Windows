@@ -58,6 +58,9 @@ namespace KuraTako.Core.Storage
         public string SettingsFile => Path.Combine(BaseDirectory, "settings.json");
         public string CachedManifestFile => Path.Combine(CacheDirectory, "manifest.json");
         public string CrashLogFile => Path.Combine(BaseDirectory, "crash.log");
+        public string RuntimesDirectory => Path.Combine(BaseDirectory, "runtimes");
+        /// <summary>The junction to the default PHP or Node.js version, which stays on the user PATH (<see cref="Runtimes.RuntimeDefaults"/>).</summary>
+        public string RuntimeLink(RuntimeType runtime) => Path.Combine(RuntimesDirectory, runtime.Metadata().Id, "current");
 
         public InstanceDirectoryLayout InstanceLayout(Guid id) => new(Path.Combine(InstancesDirectory, id.ToString("D")));
 
@@ -117,6 +120,22 @@ namespace KuraTako.Core.Storage
             if (span is "." or ".." || span[^1] is '.' or ' ' || span.IndexOfAny(UnsafeChars) >= 0) return false;
             var dot = span.IndexOf('.');
             return !Reserved.Contains((dot >= 0 ? span[..dot] : span).TrimEnd());
+        }
+
+        /// <summary>Whether <paramref name="path"/> is <paramref name="directory"/> or lies inside it (compared as full paths).</summary>
+        public static bool IsWithin(string? path, string? directory)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(directory)) return false;
+            try
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+                if (full.Equals(dir, PathComparison)) return true;
+                // A root such as C:\ keeps its separator after trimming; anything else needs one right after the prefix.
+                return full.Length > dir.Length && full.StartsWith(dir, PathComparison) &&
+                       (Path.EndsInDirectorySeparator(dir) || full[dir.Length] == Path.DirectorySeparatorChar);
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
         }
     }
 

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using KuraTako.App.Platform;
 using KuraTako.App.ViewModels;
 using KuraTako.App.Views;
 using KuraTako.Core.Binaries;
@@ -14,11 +15,20 @@ public sealed partial class MainWindow : Window
 {
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
 
     private readonly AppState _state;
     private readonly List<Action> _badgeSubs = [];
     private readonly Dictionary<NavigationViewItem, InfoBadge> _badges = [];
     private bool _closeConfirmed;
+    private bool _exiting;
+
+    /// <summary>The notification-area icon, when Explorer accepted it; closing the window hides it there.</summary>
+    public TrayIcon? Tray { get; set; }
+
+    /// <summary>The databases are handled and the window is about to close: the app should end.</summary>
+    public event Action? Exited;
 
     public MainWindow(AppState state)
     {
@@ -43,7 +53,11 @@ public sealed partial class MainWindow : Window
 
         _state.Instances.CollectionChanged += (_, _) => { RebuildInstanceItems(); UpdateSummary(); };
         _state.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(AppState.RunningCount)) UpdateSummary(); };
-        _state.Notified += (msg, err) => ShowBanner("", msg, err);
+        _state.Notified += (msg, err) =>
+        {
+            ShowBanner("", msg, err);
+            if (err && !AppWindow.IsVisible) Tray?.ShowNotification("發生錯誤", msg);
+        };
         _state.ScoopJobFinished += OnScoopJobFinished;
         AppWindow.Closing += OnClosing;
         Nav.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => UpdatePaneFooter());
@@ -58,6 +72,26 @@ public sealed partial class MainWindow : Window
         Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => ReferenceEquals(i.Tag, vm));
 
     public void ShowVersionCenter() => Nav.SelectedItem = VersionCenterItem;
+
+    /// <summary>The Version Center's PHP and Node.js tab.</summary>
+    public void ShowRuntimeVersions()
+    {
+        _state.VersionCenterShowsRuntimes = true;
+        // Already showing the Version Center: open it again so it picks the tab.
+        if (ReferenceEquals(Nav.SelectedItem, VersionCenterItem)) ShowContent(new VersionCenterView(_state, this));
+        else ShowVersionCenter();
+    }
+
+    /// <summary>Brings the window back from the notification area (or from being minimized) to the front.</summary>
+    public void ShowAndActivate()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
+        AppWindow.Show();
+        Activate();
+        SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+    }
+
+    public void ShowSettings() => Nav.SelectedItem = Nav.SettingsItem;
 
     private void RebuildInstanceItems()
     {
@@ -94,11 +128,16 @@ public sealed partial class MainWindow : Window
         var open = Nav.IsPaneOpen;
         PaneFooterPanel.Margin = open ? new Thickness(12, 4, 12, 8) : new Thickness(4, 4, 4, 8);
         RunningSummary.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        BulkButtons.Orientation = open ? Orientation.Horizontal : Orientation.Vertical;
-        StartAllLabel.Visibility = StopAllLabel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        StartAllIcon.FontSize = StopAllIcon.FontSize = open ? 12 : 16;
-        foreach (var btn in (ReadOnlySpan<Button>)[StartAllButton, StopAllButton])
+        StartAllLabel.Visibility = StopAllLabel.Visibility = CloseShopLabel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        StartAllIcon.FontSize = StopAllIcon.FontSize = CloseShopIcon.FontSize = open ? 12 : 16;
+        BulkButtons.ColumnDefinitions[1].Width = open ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        BulkButtons.ColumnSpacing = open ? 6 : 0;
+        Grid.SetColumn(StopAllButton, open ? 1 : 0);
+        Grid.SetRow(StopAllButton, open ? 0 : 1);
+        Grid.SetRow(CloseShopButton, open ? 1 : 2);
+        foreach (var btn in (ReadOnlySpan<Button>)[StartAllButton, StopAllButton, CloseShopButton])
         {
+            btn.HorizontalAlignment = open ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
             btn.Width = open ? double.NaN : 40;
             btn.Height = open ? double.NaN : 36;
             btn.Padding = open ? new Thickness(11, 5, 11, 6) : new Thickness(0);
@@ -128,6 +167,7 @@ public sealed partial class MainWindow : Window
     public async Task InstallWithScoopAsync(ScoopPackage? package)
     {
         if (_state.IsScoopBusy) { ShowVersionCenter(); return; }
+        if (package?.Runtime is { } runtime && !await RuntimeInstallDialog.ShowAsync(Content.XamlRoot, package, runtime, _state.DefaultStatus(runtime)?.IsManaged == true)) return;
         if (!_state.IsScoopInstalled && !(await ScoopSetupDialog.ShowAsync(Content.XamlRoot, _state.ScoopInstallRoot, package, atStartup: false)).Install) return;
         ShowVersionCenter();
         await (package is null ? _state.InstallScoopAsync() : _state.InstallScoopPackageAsync(package));
@@ -146,10 +186,12 @@ public sealed partial class MainWindow : Window
 
     private void OnScoopJobFinished(ScoopJob job)
     {
-        if (ContentHost.Content is VersionCenterView || job.State == ScoopJobState.Canceled) return;
+        if (job.State == ScoopJobState.Canceled) return;
+        if (!AppWindow.IsVisible) Tray?.ShowNotification(job.Title, job.Status);
+        if (ContentHost.Content is VersionCenterView) return;
         var failed = job.State == ScoopJobState.Failed;
         ShowBanner(job.Title, job.Status, failed);
-        if (failed) { var b = new Button { Content = "查看安裝過程" }; b.Click += (_, _) => ShowVersionCenter(); Banner.ActionButton = b; }
+        if (failed) { var b = new Button { Content = $"查看{job.Verb}過程" }; b.Click += (_, _) => ShowVersionCenter(); Banner.ActionButton = b; }
     }
 
     private void ShowContent(UIElement? view) { ContentHost.Content = view ?? new WelcomeView(_state, this); Banner.IsOpen = false; }
@@ -162,18 +204,45 @@ public sealed partial class MainWindow : Window
 
     private async void OnStartAll(object sender, RoutedEventArgs e) => await _state.StartAllAsync();
     private async void OnStopAll(object sender, RoutedEventArgs e) => await _state.StopAllAsync();
+    private async void OnCloseShop(object sender, RoutedEventArgs e) => await ExitAsync(stopDatabases: true);
 
     private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_closeConfirmed) return;
-        var stopDbs = _state.Settings.QuitBehavior == QuitBehavior.StopAll && _state.AnyActive;
-        if (!stopDbs && !_state.IsScoopBusy) return;
         args.Cancel = true;
-        ClosingText.Text = _state.IsScoopBusy ? "正在中止安裝…" : "正在停止所有資料庫…";
-        ClosingOverlay.Visibility = Visibility.Visible;
-        await _state.CancelScoopJobAsync();
-        if (stopDbs) { ClosingText.Text = "正在停止所有資料庫…"; await _state.StopAllAsync(); }
+        if (_exiting) return;
+        if (_state.Settings.CloseToTray && Tray is { IsVisible: true } tray)
+        {
+            AppWindow.Hide();
+            if (!_state.Settings.TrayHintShown)
+            {
+                tray.ShowNotification("KuraTako 仍在通知區域執行", "資料庫會繼續運作。按一下 KuraTako 圖示即可再開啟；要停止所有資料庫並結束，請在圖示的選單選「關店」。", quiet: true);
+                _state.SaveSettings(_state.Settings with { TrayHintShown = true });
+            }
+            return;
+        }
+        await ExitAsync(stopDatabases: _state.Settings.QuitBehavior == QuitBehavior.StopAll);
+    }
+
+    /// <summary>
+    /// Ends KuraTako: cancels a Scoop run, stops every database first when <paramref name="stopDatabases"/> (關店 always
+    /// does), then closes. The window comes back to show the progress, since this can take a few seconds per database.
+    /// </summary>
+    public async Task ExitAsync(bool stopDatabases)
+    {
+        if (_exiting) return;
+        _exiting = true;
+        var stopDbs = stopDatabases && _state.AnyActive;
+        if (stopDbs || _state.IsScoopBusy)
+        {
+            ShowAndActivate();
+            ClosingText.Text = _state.IsScoopBusy ? $"正在中止{_state.ScoopJob?.Verb}…" : "正在停止所有資料庫…";
+            ClosingOverlay.Visibility = Visibility.Visible;
+            await _state.CancelScoopJobAsync();
+            if (stopDbs) { ClosingText.Text = "正在停止所有資料庫…"; await _state.StopAllAsync(); }
+        }
         _closeConfirmed = true;
+        Exited?.Invoke();
         Close();
     }
 }
