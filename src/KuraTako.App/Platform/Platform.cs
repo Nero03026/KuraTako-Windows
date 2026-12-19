@@ -25,6 +25,13 @@ public static class Shell
 
     public static void OpenFolder(string path) { Directory.CreateDirectory(path); TryStart("explorer.exe", [path]); }
 
+    public static void OpenUrl(Uri url)
+    {
+        if (url.Scheme != Uri.UriSchemeHttps) throw new ArgumentException("Only https links are opened.", nameof(url));
+        try { using var _ = Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Win32Exception) { }
+    }
+
     public static void OpenTextFile(string path)
     {
         try { using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "open" }); }

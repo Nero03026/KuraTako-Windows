@@ -73,4 +73,24 @@ public class StoragePathsTests
             Directory.Delete(paths.BaseDirectory, recursive: true);
         }
     }
+
+    [Fact]
+    public void IsWithinComparesWholePathSegments()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "kuratako-within");
+        var apps = Path.Combine(root, "apps", "mariadb");
+        Assert.True(PathSafety.IsWithin(apps, apps));
+        Assert.True(PathSafety.IsWithin(apps + Path.DirectorySeparatorChar, apps));
+        Assert.True(PathSafety.IsWithin(Path.Combine(apps, "13.1.2", "bin", "mariadbd.exe"), apps));
+        Assert.True(PathSafety.IsWithin(Path.Combine(apps, "..", "mariadb", "current"), apps));
+        Assert.False(PathSafety.IsWithin(Path.Combine(root, "apps", "mariadb103", "bin"), apps)); // same prefix, other folder
+        Assert.False(PathSafety.IsWithin(Path.Combine(root, "apps"), apps));
+        Assert.False(PathSafety.IsWithin(null, apps));
+        Assert.False(PathSafety.IsWithin(apps, " "));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(PathSafety.IsWithin(apps.ToUpperInvariant(), apps));
+            Assert.True(PathSafety.IsWithin(@"C:\Users\x", @"C:\"));
+        }
+    }
 }

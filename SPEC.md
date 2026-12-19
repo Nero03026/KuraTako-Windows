@@ -1,6 +1,8 @@
 # KuraTako for Windows — 規格與移植決策
 
-本文件只記錄 **Windows 版與 macOS 版不同的地方**。產品定位、支援引擎與版本、實例隔離、UI 結構等共通設計，以 [macOS 版 SPEC.md](https://github.com/Nero03026/KuraTako/blob/main/SPEC.md) 為準。
+本文件只記錄 **Windows 版與 macOS 版不同的地方**。支援引擎與版本、實例隔離、UI 結構等共通設計，以 [macOS 版 SPEC.md](https://github.com/Nero03026/KuraTako/blob/main/SPEC.md) 為準。
+
+**定位的差異**：macOS 版是本機資料庫管理工具。Windows 版另外管理 **PHP 與 Node.js 的版本**，目標是取代 Laragon 的版本管理：PHP、Node.js 與資料庫的安裝、移除、多版本並存、切換預設版本，以及從 Laragon 搬遷（第 4 節）。Laragon 的其他功能不在範圍內，包括網址與虛擬主機、網頁伺服器（Apache／Nginx）、HTTPS 憑證、Mailpit、分享、排程與建立專案。❓ macOS 版是否同步。
 
 狀態標記：✅ 已實作　🔲 尚未實作　❓ 待決定
 
@@ -18,8 +20,9 @@
 ## 2. 執行檔來源
 
 1. **Scoop**（取代 Homebrew）✅：掃描使用者安裝（`SCOOP` 環境變數，預設 `%USERPROFILE%\scoop`）與全域安裝（`SCOOP_GLOBAL`，預設 `%ProgramData%\scoop`）的 `apps\<app>\current`。
+   - 只算 Scoop 已安裝完成的套件，判斷方式與 Scoop 本身相同：`current` 裡有 `scoop-manifest.json`（舊版 Scoop 為 `manifest.json`），這是安裝的最後一步。安裝中途失敗（例如建立 shim 時失敗）會留下檔案與 `current`，但沒有這個檔案；Scoop 視為失敗的安裝，下次 `scoop install` 會先移除再重裝。版本中心的「已安裝」、執行檔掃描與 `mongosh` 搜尋都採用這個判斷。
    - 不採用 winget / Chocolatey：多數資料庫套件是 MSI 安裝程式，需要管理員權限並會註冊系統服務。
-   - `current` 是指向版本目錄的 junction。掃描時解析成實際的版本目錄（例如 `apps\postgresql\17.2`），實例記錄的是這個路徑：之後 `scoop update` 不會讓既有實例默默換成新的主要版本（PostgreSQL、MySQL 的資料檔跨主要版本不相容）。版本號取自該目錄的 `manifest.json`。
+   - `current` 是指向版本目錄的 junction。掃描時解析成實際的版本目錄（例如 `apps\postgresql\17.2`），實例記錄的是這個路徑：之後 `scoop update` 不會讓既有實例默默換成新的主要版本（PostgreSQL、MySQL 的資料檔跨主要版本不相容）。版本號取自該目錄的 `scoop-manifest.json`（或 `manifest.json`）。掃描結果依「哪些套件已安裝完成、`current` 指向哪個版本」快取：安裝、修復與 `scoop update` 都只改動 `apps\<app>` 內部，`apps` 資料夾本身的修改時間不會變。
    - 套件名稱比對：引擎基本名稱，或加上數字 / `-lts` / `-rc` 後綴（`mysql57`、`postgresql16`、`mysql-lts`）；`mysql-workbench`、`mongodb-compass` 等工具不會被誤認。
    - 版本中心為每個引擎列出 Scoop 安裝指令（`ScoopCatalog`，對應 macOS 版的 `HomebrewFormulaCatalog`）。套件名稱已於 2026-12-18 查證：
 
@@ -35,13 +38,22 @@
 
    - **在 App 內安裝 Scoop 與套件** ✅（`ScoopCli`）：版本中心可一鍵安裝 Scoop 本身與各引擎版本；啟動時若沒有 Scoop（且開著 Scoop 掃描）會詢問是否安裝，可勾選「不再詢問」或在設定頁關閉（`promptInstallScoop`）。
      - 以 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand` 執行，所有值經 `SafeFormat.PowerShellQuote` 處理；輸出逐行顯示在版本中心的進度卡片，失敗時自動展開，摘要取最後一行錯誤（去掉 Scoop 的 `ERROR` 標記）。
+       - 沒有主控台時，Windows PowerShell 會把 `Write-Host`（Scoop 的進度訊息都用它）與錯誤記錄以 CLIXML 寫到 stderr，而且整段要等行程結束才送出。所以 Scoop 與官方安裝程式的呼叫都以 `*>&1` 合併到輸出，再由腳本內的 `Write-PlainLine` 轉成一般文字（`-NoNewline` 的片段併成一行）；腳本本身的終止錯誤由 `trap` 以 `ERROR …` 輸出。執行官方安裝程式時改用 `$ErrorActionPreference = 'Continue'`，與在主控台執行相同，避免原生程式寫到 stderr 就中斷。
+       - `Can't shim …`（Scoop 建立 shim 時找不到檔案）多半是防毒軟體正在掃描剛解壓縮的執行檔，檔案其實已完整（使用者的電腦裝的是 ESET；兩次都發生在剛下載完的套件，檔案寫入幾秒後 Scoop 仍判斷不存在）。所以安裝作業遇到這個失敗會自動重試（`ScoopCli.RetryDelay`：等 10 秒、30 秒各一次），Scoop 會先清除失敗的安裝，再從快取重新安裝；從快取安裝在實測中都一次成功。重試後仍失敗才結束作業，摘要附上說明。
      - Scoop 本身：下載官方 `get.scoop.sh` 到暫存檔後以 `-ScoopDir` 執行，安裝到 `%SCOOP%`（預設 `%USERPROFILE%\scoop`）。安裝程式只改目前使用者的 `PATH`（HKCU）；它拒絕以系統管理員身分執行，與 App 的 `asInvoker` 一致。
      - 執行原則：本行程已用 `Bypass`，但之後使用者在終端機執行 `scoop` 需要 `RemoteSigned`。只有在 CurrentUser 為 `Restricted`，或為 `Undefined` 且 LocalMachine 也不允許時，才依 Scoop 官方步驟設為 `RemoteSigned -Scope CurrentUser`。確認對話框會列出這項與 `PATH` 的變更。
      - 缺少 Git 時以 Scoop 一併安裝（`scoop update` 與新增 bucket 都需要）；`versions`、`extras` 等 bucket 在安裝前自動加入。
      - 一次只執行一項安裝，逾時 30 分鐘；取消或關閉 App 會結束整個行程樹，Scoop 下次安裝時會自行清除未完成的部分。完成後重新掃描執行檔並更新各實例的 CLI 指令。
-     - 測試：指令產生與失敗摘要有單元測試，另有兩個僅在 Windows 執行的測試讓腳本實際跑在假的 `scoop.ps1` 上（含中文輸出）。真正的官方安裝程式不在測試中執行，因為它會修改使用者的 `PATH`。
+     - 測試：指令產生與失敗摘要有單元測試，另有四個僅在 Windows 執行的測試讓腳本實際跑在假的 `scoop.ps1` 上（含中文輸出、`Write-Host`／錯誤記錄轉成文字、終止錯誤）。真正的官方安裝程式不在測試中執行，因為它會修改使用者的 `PATH`。
+   - **移除版本** ✅（`BinaryRemoval`）：版本中心每個版本旁有移除按鈕，依來源決定做法；仍被實例使用時（實例的執行檔路徑在受影響的資料夾內）只列出這些實例，不能移除。
+     - 使用者 Scoop 的套件：`scoop uninstall <套件>`，與安裝共用同一個作業卡片（逐行輸出、取消、逾時）。Scoop 一次移除套件的所有版本，確認對話框會列出版本；`persist` 資料保留。套件名稱只接受 `[A-Za-z0-9._-]`（第一個字元為英數字），避免被當成 Scoop 的參數或 PowerShell 程式碼。全域 Scoop 需要系統管理員權限，不提供移除。
+     - KuraTako 下載的版本：刪除 `bin` 內該版本的資料夾（必須在 `bin` 之內）。
+     - 自訂資料夾：只從清單移除，不刪除檔案。
+     - Scoop 未完成的安裝（`ScoopCli.IsUnfinished`：`apps\<套件>` 存在但沒有安裝完成時寫入的 manifest）：不會掃描成版本，所以安裝清單的該套件標示「上次安裝未完成」，提供「重新安裝」（Scoop 會先清除失敗的安裝）與移除（同樣是 `scoop uninstall`），並自動展開。只檢查使用者的 Scoop。
+     - 安裝清單中標示「已安裝」的套件（在使用者的 Scoop）也有移除按鈕，與版本列的移除相同（`BinaryRemoval.ForScoopPackage`）。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
-2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。仍被實例使用的版本不能移除。
+   - 🔲 以既有資料目錄建立實例：接手其他工具（例如 Laragon）留下的 MySQL／MariaDB 資料，需檢查版本相容，以及原本的程式是否仍在使用該資料夾。
+2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。移除只會從清單拿掉，不刪除檔案；仍被實例使用的版本不能移除。
    - 版本偵測順序：`--version` 輸出 → 執行檔 PE 版本資訊（`8.4.3.0` → `8.4.3`）→ 資料夾名稱。Redis / Valkey 不執行 `--version`：社群移植版的 `redis-server --version` 不會結束、`redis-cli --version` 輸出到管線時是空的。
    - MySQL 與 MariaDB 都有 `mysqld.exe`：有可用的 `--version` 輸出時以是否含 `MariaDB` 判斷，否則看是否有 `mariadbd.exe` / `mariadb.exe` 或資料夾名稱。
 3. **遠端 manifest** 🔲：沿用 macOS 版 JSON 結構 ✅（`RemoteManifest` 可直接解析），Windows 使用獨立的 manifest URL，`arch` 為 `x64` / `arm64`，封裝格式為 `.zip`。`requiresRosetta` 欄位接受但忽略。已能掃描 `bin\<engine>\<version>\` ✅，下載與解壓縮尚未實作。
@@ -61,7 +73,52 @@
 | Valkey | 🔲 | 沒有可取得的 Windows 版本；自訂資料夾可加入自行編譯的版本 |
 | Memcached | ✅ 已實機驗證（1.6.8） | 社群原生編譯（Scoop `memcached`），以命令列參數啟動 |
 
-## 4. 行程管理 ✅
+## 4. PHP 與 Node.js
+
+目標與範圍見 [#12](https://github.com/Nero03026/KuraTako-Windows/issues/12)，實作計畫見 [#9](https://github.com/Nero03026/KuraTako-Windows/issues/9)。
+
+- **模型** ✅：執行環境不是實例（沒有 Port、資料目錄與啟停），所以不加入 `DatabaseEngineType`：加入的話會出現在新增實例對話框，`EngineDriver` 每個 switch 都要處理，而且這個列舉的 JSON 名稱與 macOS 的 manifest 共用。改為另立 `RuntimeType`（`php`、`node`）、`RuntimeMetadata` 與 `InstalledRuntime`，共用 `BinaryScanner` 的 Scoop 掃描、`ScoopCli` 的安裝與移除、`BinaryRemoval`。`ScoopCatalog` 的套件以 `Product`（資料庫引擎或執行環境之一）標示安裝的是什麼。「使用中」指的是目前的預設版本，而不是被實例引用。
+- **Scoop 套件** ✅（2026-12-19 查證）：
+
+  | | Main bucket | Versions bucket |
+  | :--- | :--- | :--- |
+  | Node.js | `nodejs`、`nodejs-lts` | `nodejs18`、`nodejs20`、`nodejs22`、`nodejs24`、`nodejs26` 等 |
+  | PHP | `php`（Thread Safe）、`php-nts` | `php54` ～ `php86`、`php86-nts` |
+
+  - 套件名稱比對要接受 `-nts` 後綴，並排除 `phpXX-xdebug`、`php-xdebug`（擴充套件）、`phpstorm` 與 `nodejs-nightly`。
+  - Node.js 套件不用 shim，而是以 `env_add_path` 把 `current`、`current\bin` 放到使用者 PATH 最前面；npm 的全域 prefix 在 `persist\<套件>\bin`，所以全域套件是每個 Scoop 套件各一份。
+  - PHP 套件以 `env_set` 設定使用者環境變數 `PHP_INI_SCAN_DIR=<套件>\current\cli;…\cli\conf.d`，而這個變數全域只有一份：執行另一個版本的 `php.exe` 會讀到這個套件的 `php.ini` 與擴充，載入 API 版本不符的 DLL。
+  - PHP 推薦 Thread Safe 的 `php`：只在命令列使用時兩者都可以，NTS 略快，但 Versions bucket 的舊版只有 Thread Safe（只有 `php86-nts` 提供 NTS），推薦一致的建置比較好理解。版本中心以 `php8ts.dll`／`php8.dll` 判斷並標示 TS／NTS。
+  - 版本從 Scoop 的 manifest 或 PE 檔的版本資訊讀取，自訂資料夾則退回資料夾名稱，一律不執行 `php.exe`／`node.exe`（見下方 VC++ 一節）。KuraTako 下載的版本放在 `bin\php\<版本>`、`bin\node\<版本>`。
+  - 以 Scoop 安裝前先說明 Scoop 會變更的使用者環境：PHP 的 shim 與 `PHP_INI_SCAN_DIR`、Node.js 的使用者 PATH；系統 PATH 中的版本仍然優先。
+  - 移除與資料庫相同：使用者自己的 Scoop 以 `scoop uninstall` 移除（`persist` 資料保留），自訂資料夾只從清單移除；全域 Scoop 需要系統管理員權限，不提供移除。
+- **以指定版本開啟終端機** ✅（`RuntimeTerminal`）：只影響那個終端機，不變更任何環境變數。沿用 `Shell.OpenPowerShell`，可選擇起始資料夾。
+  - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
+  - PHP：有 `cli` 資料夾（Scoop 的套件，或 KuraTako 為其他建置啟用了擴充）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。
+- **切換預設版本** ✅（新開的終端機使用的版本，`RuntimeDefaults`）：取代 Laragon 的核心功能。
+  - 做法：KuraTako 管理的 junction。`<資料根目錄>\runtimes\<php|node>\current` 指向選定的版本，第一次設定時（先以對話框說明）加到使用者 PATH 最前面；Node.js 另加 `current\bin`，Scoop 版 Node.js 的 npm 全域套件指令在那裡。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。沒有採用 `scoop reset <套件>`：它只支援 Scoop 套件，切換後也要重開終端機。
+  - Scoop 套件的 junction 指向它的 `current`，而不是版本資料夾，`scoop update` 後仍然有效。junction 以 `FSCTL_SET_REPARSE_POINT` 建立（`Platform/UserEnvironment.cs`）：symbolic link 需要系統管理員權限或開發人員模式，junction 不用；只能指向本機資料夾。
+  - PHP：使用者的 `PHP_INI_SCAN_DIR` 固定設為 `current\cli;current\cli\conf.d`，切換版本時不用改。Scoop 的 PHP 把 `php.ini` 放在 `cli`；其他建置沒有這個資料夾（KuraTako 為它啟用擴充後才有），PHP 會略過，改讀自己資料夾中的 `php.ini`。`PHPRC` 有設定時提示。
+  - PHP 與 Node.js 都設了預設時，兩者的資料夾一起排在使用者 PATH 最前面，彼此的順序不重要，不會互相推擠。
+  - 目前預設的版本不能移除（Scoop 移除或從清單移除都一樣），要先改設其他版本或取消預設。
+  - 取消預設：從使用者 PATH 移除 KuraTako 的資料夾並刪除 junction；`PHP_INI_SCAN_DIR` 改回新開的終端機會用到的 Scoop PHP（shim 指向的套件）的 `cli`，沒有的話刪除。
+  - 通知區域選單列出 PHP／Node.js 目前的預設版本，可直接切換；還沒設定預設時，改為開啟版本中心（第一次設定要先說明）。
+  - **系統 PATH 優先**：Windows 的有效 PATH 是「系統 PATH + 使用者 PATH」，KuraTako 只能改使用者 PATH。官方 MSI 安裝的 Node.js，以及 Laragon 的「加入 PATH」，都寫在系統 PATH（開發機實測），會蓋過 KuraTako 的選擇。所以 KuraTako 從登錄組出新終端機的有效 PATH（HKLM 唯讀 + HKCU），依 `PATHEXT` 逐一資料夾找出會用到的 `php`／`node`（Scoop 的 shim 另讀 `.shim` 檔找出實際的程式）；被蓋過時，列出要使用者自行清除的系統 PATH 項目。KuraTako 不修改系統 PATH。
+  - 「目前預設」從實際的 PATH 推導，不另外存一份設定。Scoop 安裝或更新 PHP／Node.js 時，會把自己的 PATH 項目放回最前面並重設 `PHP_INI_SCAN_DIR`。由 KuraTako 執行的 Scoop 作業，完成後自動恢復（失敗或取消時也會，Scoop 可能已經改了）；在 KuraTako 以外執行的，版本中心偵測到後提示，按「恢復」放回。
+  - 寫入 HKCU 的 PATH 時，不可用 `Environment.SetEnvironmentVariable(..., EnvironmentVariableTarget.User)`：它以 `REG_SZ` 寫入，會讓 `REG_EXPAND_SZ` 的 PATH 裡的 `%USERPROFILE%` 等變數失效。改用 Registry API 保留值的型別（讀取時用 `DoNotExpandEnvironmentNames`），再廣播 `WM_SETTINGCHANGE`。這屬於 Win32，放在 App 專案（`RegistryUserEnvironment`、`WindowsJunctions`），Core 只定義介面（`IUserEnvironment`、`IJunctions`）。
+- **PHP 擴充** ✅（`PhpExtensions`）：版本中心的每個 PHP 版本可勾選啟用 PHP 附帶的擴充：連線資料庫的 `pdo_mysql`、`mysqli`、`pdo_pgsql`、`pgsql`、SQLite，以及 `openssl`、`mbstring`、`curl`、`zip` 等常用的。Scoop 的 `php.ini` 來自 `php.ini-production`，擴充預設都沒有啟用，連不上 KuraTako 的資料庫。
+  - 寫在該版本的 `cli\conf.d\kuratako.ini`，不修改 `php.ini`。KuraTako 開啟的終端機與預設版本都把 `cli`、`cli\conf.d` 放進 `PHP_INI_SCAN_DIR`，Scoop 的 PHP 本來就讀那裡。官方 ZIP 與 Laragon 的資料夾沒有 `cli`，由 KuraTako 建立，全部取消時再移除（Scoop 的 `cli` 是 persist 的 junction，不動）。
+  - 其他 ini 檔（`php.exe` 旁的 `php-cli.ini` 或 `php.ini`、`cli`、`cli\conf.d`）已啟用的擴充不再寫入：同一個擴充載入兩次，PHP 每次執行都會警告「Module already loaded」。之後才在 `php.ini` 啟用而重複的，對話框會提示，儲存時移除。
+  - 擴充以 DLL 名稱寫入（`extension=php_pdo_mysql.dll`）：PHP 7.2 起才接受只寫名稱。`gd` 在 PHP 8 以前是 `php_gd2.dll`。沒有其他 ini 設定 `extension_dir` 時（官方 ZIP 沒有 `php.ini`），另寫 `extension_dir = "ext"`：PHP 內建的預設是 `C:\php\ext`，相對路徑則從 `php.exe` 的資料夾找起（開發機實測）。
+  - Redis、MongoDB、Memcached 的擴充是 PECL 套件，要對應 PHP 版本、TS／NTS 與編譯器版本，暫不處理。
+- **VC++ 可轉散發套件** ✅：PHP 需要 VC++ runtime。它的安裝程式是 MSI（Scoop 的 `extras/vcredist2022`），需要系統管理員權限，所以 KuraTako 不代裝，只偵測並提供指引。執行 `php -v` 偵測版本時，若缺少 DLL，Windows 會跳出系統錯誤對話框（`0xC0000135`）：所以 KuraTako 只讀 PE 版本資訊。`System32\vcruntime140.dll` 不存在時，PHP 卡片顯示警告與 Microsoft 下載頁面的連結。❓ 版本太舊時的處理方式。
+- **ARM64** ✅：Node.js 有原生 arm64 建置；PHP 只有 x64／x86，在 ARM64 的 Windows 11 上以 x64 模擬執行。版本中心從 PE 標頭讀出架構，與 Windows 不同時標示出來。
+- **從 Laragon 搬遷** 🔲：「新增資料夾」已可加入 Laragon 的 PHP、Node.js 版本資料夾。
+  - 偵測 Laragon 的位置，把 `bin` 底下的資料庫、PHP、Node.js 資料夾加為自訂資料夾。
+  - 資料庫的資料以「既有資料目錄建立實例」接手。❓ 複製一份，或直接使用原資料夾。
+  - Laragon 開機自動啟動時會佔用 3306 等 Port。
+
+## 5. 行程管理 ✅
 
 - **啟動**：`ProcessStartInfo.ArgumentList` 傳遞參數（不自行組命令列字串）、`CreateNoWindow = true`，執行檔所在目錄加到 `PATH` 最前面。流程：Port 檢查 → 首次初始化 → 產生設定檔（實例「鎖定自訂設定檔」時略過）→ 啟動 → 寫入 `run.pid` → 間隔逐步拉長的 TCP 健康檢查（30 秒逾時）→ 引擎的啟動後步驟（MongoDB Replica Set）。初始化或啟動失敗時，從輸出中找出真正的錯誤行（`FATAL:`、`[ERROR]`、`error:` 等，略過時間戳記前綴並附上 `HINT:`）作為錯誤訊息。
 - **輸出**：stdout / stderr 寫入 `logs\service.log`（超過 10 MB 時輪替）與記憶體環形緩衝區。逐行判斷編碼：合法 UTF-8 就以 UTF-8 解碼，否則用系統 ANSI 字碼頁（繁體中文 Windows 為 CP950）——MySQL 等程式印出的 Windows 系統錯誤訊息是 ANSI 編碼。
@@ -79,19 +136,29 @@
 - **接管驗證** ✅：依 `run.pid` 找到行程後，以 `Process.MainModule.FileName` 完整比對實例的伺服器執行檔路徑（不分大小寫），避免 PID 被重複使用時誤接管。接管的行程無法再擷取輸出，日誌會註明。
 - **Port 偵測** ✅：`IPGlobalProperties.GetActiveTcpListeners()` 加上獨佔繫結測試；衝突時以 `GetExtendedTcpTable`（iphlpapi，App 專案）查出佔用的程式名稱與 PID，取代 macOS 的 `lsof`。
 - **資源監控** ✅：每 3 秒讀取 `Process.WorkingSet64`。
+- **偵測異常結束** ✅：`Process.Exited` 要等行程完全消失才觸發，而被結束的 Redis for Windows 會先設定結束代碼、再花一分鐘以上才真正消失（檔案也一直被鎖住）。資源監控每 3 秒呼叫 `InstanceProcessManager.PollExits()` 讀取 `HasExited`（看的是結束代碼），讓「異常結束」在幾秒內顯示。Port 在結束代碼設定時就已釋放。
 
-## 5. 介面
+## 6. 介面
 
 - 主視窗 ✅：`NavigationView`（對應 macOS 的 `NavigationSplitView`）、Mica 背景，標題列延伸到內容區（`ExtendsContentIntoTitleBar`）並顯示 App 圖示。左側為實例列表（狀態燈號）、執行中數量與「全部啟動 / 全部停止」；頁尾為「新增實例」、「版本中心」、設定。左側收合為圖示列時，狀態燈號改為圖示上的徽章，「全部啟動 / 全部停止」改為直排圖示按鈕。
 - 實例詳細頁 ✅：狀態、PID、記憶體、運行時間；連線網址與 CLI 指令（可複製）、測試連線、開啟 CLI；自動啟動與鎖定設定檔開關；即時日誌（關鍵字篩選、自動捲動、清空）；開啟資料夾、編輯設定檔、刪除實例。
 - 新增實例對話框 ✅：依引擎顯示對應選項（PostgreSQL 使用者、Redis 密碼與 AOF、MongoDB Replica Set、Memcached 記憶體上限），自動建議未被使用的 Port。
-- 版本中心 ✅：依引擎列出偵測到的版本與來源、各實例使用狀況；Scoop 套件可一鍵安裝（或複製指令自行執行），安裝進度、取消與結果顯示在頁首的卡片；未安裝 Scoop 時提供「安裝 Scoop」。在其他頁面完成安裝時以橫幅通知，失敗時可直接查看安裝過程。
+- 版本中心 ✅：分「資料庫」與「PHP 與 Node.js」兩個分頁（記住上次的選擇）。依引擎列出偵測到的版本與來源、各實例使用狀況；Scoop 套件可一鍵安裝（或複製指令自行執行），安裝進度、取消與結果顯示在頁首的卡片；未安裝 Scoop 時提供「安裝 Scoop」。在其他頁面完成安裝時以橫幅通知，失敗時可直接查看安裝過程。
 - 歡迎頁 ✅：依目前狀態引導下一步：安裝 Scoop → 安裝資料庫 → 建立實例。MongoDB 實例找不到 `mongosh` 時，實例頁面提供「以 Scoop 安裝」。
 - 結束 App ✅：預設先優雅停止所有資料庫（顯示進度遮罩）再關閉；可改為「保持在背景執行」，下次開啟時接管。
-- 系統匣圖示（對應 MenuBarExtra）🔲：候選 `H.NotifyIcon.WinUI`。
+- 通知區域圖示（對應 MenuBarExtra）✅（`Platform/TrayIcon.cs`）：直接以 Win32 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`）實作，搭配隱藏的頂層視窗接收訊息，不使用 `H.NotifyIcon.WinUI`，少一個相依套件。
+  - 按一下圖示開啟視窗；右鍵選單（`TrackPopupMenuEx`）列出執行中數量、各實例（啟動／停止、重新啟動、複製連線網址、在 KuraTako 中開啟）、PHP 與 Node.js 的預設版本（可切換）、全部啟動／全部停止、開啟 KuraTako、版本中心、設定，以及「關店」。「保持在背景執行」模式另有「結束 KuraTako（資料庫繼續執行）」。
+  - 選單跟隨系統深淺色：以 uxtheme 未公開的序號函式（135 `SetPreferredAppMode`、133、104、136）啟用 Win32 深色選單，與檔案總管相同；找不到這些函式時維持淺色。系統切換深淺色（`WM_SETTINGCHANGE` `ImmersiveColorSet`）時重新套用。
+  - Explorer 重新啟動時（`TaskbarCreated`）重新加入圖示。Windows 11 預設把新圖示放在「^」隱藏區，使用者可拖到工作列上或在設定中釘選。
+  - 通知：視窗隱藏時，資料庫異常結束、錯誤與 Scoop 作業完成會以圖示的通知（`NIF_INFO`，Windows 10/11 顯示為通知中心的訊息）告知。不可加 `NIIF_LARGE_ICON`：圖示不是大圖示尺寸時 Windows 會以 `ERROR_INCORRECT_SIZE` 拒絕整則通知。
+- 關閉視窗 ✅：預設縮到通知區域，資料庫繼續執行（設定「關閉視窗時縮到通知區域」，`closeToTray`）；第一次會以通知說明（`trayHintShown`）。關閉這個設定時，關閉視窗就依「結束 KuraTako 時」的設定結束。
+- 關店 ✅：左側「全部啟動／全部停止」下方與圖示選單的「關店」一律先優雅停止所有資料庫（顯示進度遮罩），再結束 App，不受「結束 KuraTako 時」設定影響。
+- 開機自動啟動 🔲：登入 Windows 時啟動 KuraTako（HKCU `Run` 機碼，不需要系統管理員權限），搭配實例的「自動啟動」，讓資料庫像在 Laragon 時一樣開機就可用。
+- 單一執行個體 ✅：以資料目錄完整路徑的雜湊命名的 Mutex 與事件（`Platform/SingleInstance.cs`）；再次開啟 KuraTako 時通知已在執行的那一個顯示視窗，自己直接結束。不同的 `KURATAKO_HOME` 可同時執行。
+- 登出／關機與 Restart Manager ✅：隱藏視窗處理 `WM_QUERYENDSESSION`／`WM_ENDSESSION`。Restart Manager（安裝程式升級）要求關閉時走一般的結束流程；登出或關機時在回傳前停止資料庫（最多 20 秒，並以 `ShutdownBlockReasonCreate` 顯示原因）。已以 `RmShutdown` 驗證：視窗縮到通知區域時，App 也會優雅停止資料庫並在 0.3 秒內結束。
 - 外部工具：開啟 CLI ✅，使用 Windows Terminal（`wt.exe new-tab`）或 PowerShell，指令以 `-EncodedCommand` 傳遞，參數經 `SafeFormat.PowerShellQuote` 處理；Redis 密碼經 `REDISCLI_AUTH` 環境變數傳入，不出現在行程列表。資料庫用戶端（TablePlus、DBeaver、DataGrip、HeidiSQL、MongoDB Compass 等）偵測 🔲，改以安裝路徑或 `App Paths` 登錄機碼（HKCU / 唯讀 HKLM）。
 
-## 6. 發佈
+## 7. 發佈
 
 - unpackaged、self-contained（隨附 .NET 與 Windows App SDK）✅。只以安裝程式發佈，不提供免安裝版。
 - 安裝程式 ✅：Inno Setup 7（`installer/KuraTako.iss`），編譯器來自 NuGet 套件 `Tools.InnoSetup`，建置機器不需要另外安裝。`dotnet build installer -c Release -p:Platform=x64`（或 `ARM64`）會先發佈 App，再產出 `artifacts\installer\KuraTako-<版本>-win-<x64|arm64>-setup.exe`。
@@ -100,12 +167,17 @@
   - x64 使用 64 位元安裝程式。Inno Setup 沒有原生 ARM64 安裝程式，ARM64 版改用 32 位元（x86）安裝程式，並限定只能在 ARM64 Windows 上安裝原生 ARM64 的 App。
   - 升級：安裝程式透過 Restart Manager 關閉執行中的 KuraTako。App 走一般的關閉流程，依設定優雅停止資料庫；完成頁可重新開啟 App。
   - 解除安裝：解除安裝程式不支援 Restart Manager，因此 App 執行期間持有具名 Mutex `KuraTako.Running`；偵測到它時會請使用者先結束 App（重試／取消）。靜默解除安裝無法詢問，會直接中止，不留下移除一半的檔案。資料目錄一律保留，完成訊息會告知位置。
+  - 解除安裝後詢問是否一併移除 Scoop ✅（`installer/ScoopRemoval.iss`）：只在使用者的 Scoop（`%SCOOP%`，預設 `%USERPROFILE%\scoop`）存在時詢問。對話框列出 Scoop 位置與以 Scoop 安裝的程式，說明 KuraTako 以外的軟體也會被移除、`persist` 資料保留，預設按鈕為「否」；靜默解除安裝一律保留 Scoop。
+    - 選「是」時開一個 PowerShell 視窗執行 `scoop uninstall scoop`，並代替使用者回答 Scoop 自己的「Are you sure? (yN)」。之前先檢查是否有程式從 `apps` 內執行：有的話列出程式與 PID、自動開啟工作管理員，等使用者結束後按 Enter 重新檢查（輸入 `n` 則不移除）；已列出的行程會等到真正從行程列表消失（最多 3 分鐘），因為 Redis for Windows 結束後仍會鎖住檔案約一分鐘。
+    - Scoop 移除時會先刪掉自己，遇到被鎖住的檔案才中止，所以以 `apps` 資料夾是否還在判斷成功與否；失敗時告知重新開機後再試，或直接刪除 Scoop 資料夾。
+    - 測試：以不同 `AppId` 的測試安裝程式引入同一個檔案，在假的 Scoop 上驗證靜默保留、執行中程式的等待與移除結果（不動到本機已安裝的 KuraTako）。
   - `AppId` 固定，不可更改，否則升級會變成另一個獨立的安裝。
 - 不使用 GitHub Actions：私人 repo 的 Windows runner 以 2 倍計算分鐘數，因此測試、App 建置與發版都在本機執行。
 - GitHub Release ✅：`installer/Publish-Release.ps1` 在本機執行測試、建置兩個安裝程式，連同 `SHA256SUMS.txt` 以 `gh release create` 發佈為最新的 Release，tag `v<Version>` 由 GitHub 建在目前的提交上。執行前要求在乾淨且與 `origin/main` 一致的 `main` 上、tag 尚未存在；`-DryRun` 只建置，不發佈。發佈說明由 `installer/release-notes-header.md`（下載說明）加上 CHANGELOG 對應版本的段落組成。
 - 程式碼簽章 🔲：未簽章的安裝程式與執行檔會觸發 SmartScreen 警告，正式發佈前需評估 Azure Trusted Signing 或程式碼簽章憑證。
 
-## 7. 開發與疑難排解 ✅
+## 8. 開發與疑難排解 ✅
 
 - 環境變數 `KURATAKO_HOME` 指定另一個資料根目錄（`settings.json` 與所有實例都在其中），開發與測試時不會動到 `%LOCALAPPDATA%\KuraTako`。
+- 環境變數 `KURATAKO_ENVIRONMENT_KEY` 指定 HKCU 下的另一個機碼（例如 `Software\KuraTako-Dev\Environment`），取代 `Environment` 存放使用者環境變數，也不廣播 `WM_SETTINGCHANGE`：測試「設為預設」時不會改到真正的 PATH。
 - 未處理的例外附加寫入資料根目錄的 `crash.log`。

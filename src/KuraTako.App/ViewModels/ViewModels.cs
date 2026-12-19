@@ -58,6 +58,7 @@ public static class AppBrushes
     }
 
     public static SolidColorBrush Accent(DatabaseEngineType engine) => FromHex(engine.Metadata().AccentColorHex);
+    public static SolidColorBrush Accent(RuntimeType runtime) => FromHex(runtime.Metadata().AccentColorHex);
     public static SolidColorBrush Status(InstanceStatus status) => FromHex(status switch
     {
         InstanceStatus.Running => "#34C759",
@@ -69,12 +70,14 @@ public static class AppBrushes
 
 public enum ScoopJobState { Running, Succeeded, Failed, Canceled }
 
-public sealed class ScoopJob(string subject) : ObservableObject
+/// <summary>One Scoop run shown in the Version Center: <paramref name="verb"/> is 安裝 or 移除.</summary>
+public sealed class ScoopJob(string subject, string verb) : ObservableObject
 {
     private const int MaxLines = 2000;
     private readonly CancellationTokenSource _cts = new();
 
     public string Subject { get; } = subject;
+    public string Verb { get; } = verb;
     public ObservableCollection<LogLine> Output { get; } = [];
     public bool IsRunning => State == ScoopJobState.Running;
     public bool IsDismissed { get; private set; }
@@ -82,10 +85,10 @@ public sealed class ScoopJob(string subject) : ObservableObject
 
     public string Title => State switch
     {
-        ScoopJobState.Running => $"正在安裝 {Subject}",
-        ScoopJobState.Succeeded => $"已安裝 {Subject}",
-        ScoopJobState.Failed => $"無法安裝 {Subject}",
-        _ => $"已取消安裝 {Subject}",
+        ScoopJobState.Running => $"正在{Verb} {Subject}",
+        ScoopJobState.Succeeded => $"已{Verb} {Subject}",
+        ScoopJobState.Failed => $"無法{Verb} {Subject}",
+        _ => $"已取消{Verb} {Subject}",
     };
 
     public string Status { get; private set => Set(ref field, value); } = "準備中…";

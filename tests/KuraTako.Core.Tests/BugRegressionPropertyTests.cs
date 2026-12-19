@@ -772,7 +772,7 @@ public class BugRegressionPropertyTests
 
     private static string ReferenceSummarizeScoopFailure(string output)
     {
-        string[] markers = ["error", "abort", "fail", "couldn't", "could not", "denied", "無法", "失敗"];
+        string[] markers = ["error", "abort", "fail", "couldn't", "could not", "can't", "cannot", "denied", "無法", "失敗"];
         var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(l => !l.Equals("Abort.", StringComparison.OrdinalIgnoreCase) &&
                         l != "#< CLIXML" && !(l.StartsWith("<Objs ", StringComparison.Ordinal) && l.EndsWith("</Objs>", StringComparison.Ordinal)))

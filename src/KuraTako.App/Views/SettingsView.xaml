@@ -8,11 +8,20 @@
 
       <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="8">
+          <TextBlock Text="通知區域" Style="{StaticResource BodyStrongTextBlockStyle}" />
+          <ToggleSwitch x:Name="CloseToTraySwitch" Header="關閉視窗時縮到通知區域，資料庫繼續執行" />
+          <TextBlock Text="按一下工作列右下角的 KuraTako 圖示即可再開啟視窗；右鍵選單可啟動、停止各個實例，或選「關店」停止所有資料庫並結束。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <Border Style="{StaticResource CardStyle}">
+        <StackPanel Spacing="8">
           <TextBlock Text="結束 KuraTako 時" Style="{StaticResource BodyStrongTextBlockStyle}" />
           <RadioButtons x:Name="QuitBehaviorRadios">
             <x:String>停止所有資料庫</x:String>
             <x:String>保持資料庫在背景執行（下次開啟時自動接管）</x:String>
           </RadioButtons>
+          <TextBlock Text="「關店」一律會先停止所有資料庫再結束。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
         </StackPanel>
       </Border>
 

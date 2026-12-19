@@ -7,9 +7,11 @@ using KuraTako.Core.Storage;
 
 namespace KuraTako.Core.Binaries;
 
-public sealed record ScoopPackage(DatabaseEngineType Engine, string Name, string Bucket, string Label, string Subtitle, bool Recommended = false)
+public sealed record ScoopPackage(Product Product, string Name, string Bucket, string Label, string Subtitle, bool Recommended = false)
 {
-    public string DisplayName => Label == Name ? Name : $"{Engine.DisplayName()} {Label}";
+    public DatabaseEngineType? Engine => Product.Engine;
+    public RuntimeType? Runtime => Product.Runtime;
+    public string DisplayName => Label == Name ? Name : $"{Product.DisplayName} {Label}";
     public string InstallCommand => Bucket == "main" ? $"scoop install {Name}" : $"scoop bucket add {Bucket}; scoop install {Bucket}/{Name}";
 }
 
@@ -31,9 +33,24 @@ public static class ScoopCatalog
         new(DatabaseEngineType.MongoDb, "mongosh", "extras", "mongosh", "MongoDB 命令列工具，供「開啟 CLI」使用"),
         new(DatabaseEngineType.Redis, "redis", "main", "最新版", "redis-windows 社群編譯的原生 Windows 版本", Recommended: true),
         new(DatabaseEngineType.Memcached, "memcached", "main", "1.6.x", "社群編譯的原生 Windows 版本", Recommended: true),
+        // PHP: every package of the versions bucket is thread safe, as is "php"; only the newest also comes as NTS.
+        new(RuntimeType.Php, "php", "main", "最新版", "官方最新版本（Thread Safe）", Recommended: true),
+        new(RuntimeType.Php, "php-nts", "main", "最新版（NTS）", "官方最新版本，非執行緒安全建置，只在命令列使用時略快"),
+        new(RuntimeType.Php, "php85", "versions", "8.5", "PHP 8.5 系列"),
+        new(RuntimeType.Php, "php84", "versions", "8.4", "PHP 8.4 系列"),
+        new(RuntimeType.Php, "php83", "versions", "8.3", "PHP 8.3 系列"),
+        new(RuntimeType.Php, "php82", "versions", "8.2", "PHP 8.2 系列"),
+        new(RuntimeType.Php, "php81", "versions", "8.1", "相容舊專案的 8.1 系列（已停止維護）"),
+        new(RuntimeType.Php, "php74", "versions", "7.4", "相容舊專案的 7.4 系列（已停止維護）"),
+        new(RuntimeType.Node, "nodejs-lts", "main", "LTS", "官方長期支援版本", Recommended: true),
+        new(RuntimeType.Node, "nodejs", "main", "最新版", "官方 Current 版本"),
+        new(RuntimeType.Node, "nodejs24", "versions", "24", "Node.js 24 系列"),
+        new(RuntimeType.Node, "nodejs22", "versions", "22", "Node.js 22 系列"),
+        new(RuntimeType.Node, "nodejs20", "versions", "20", "相容舊專案的 20 系列（已停止維護）"),
     ];
 
     public static IEnumerable<ScoopPackage> For(DatabaseEngineType engine) => All.Where(p => p.Engine == engine);
+    public static IEnumerable<ScoopPackage> For(RuntimeType runtime) => All.Where(p => p.Runtime == runtime);
 }
 
 public static class StandaloneClients
@@ -46,7 +63,10 @@ public static class StandaloneClients
     public static string? Find(DatabaseEngineType engine, IEnumerable<string>? scoopRoots = null, string? pathVariable = null)
     {
         if (!Clients.TryGetValue(engine, out var c)) return null;
-        var fromScoop = (scoopRoots ?? BinaryScanner.DefaultScoopRoots()).Select(r => Path.Combine(r, "apps", c.ScoopApp, "current", "bin", c.Executable));
+        var fromScoop = (scoopRoots ?? BinaryScanner.DefaultScoopRoots())
+            .Select(r => Path.Combine(r, "apps", c.ScoopApp, "current"))
+            .Where(current => ScoopCli.ManifestPath(current) is not null)
+            .Select(current => Path.Combine(current, "bin", c.Executable));
         var fromPath = (pathVariable ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(d => d.Trim('"')).Where(Path.IsPathFullyQualified).Select(d => Path.Combine(d, c.Executable));
@@ -58,7 +78,7 @@ public sealed partial class BinaryScanner(StoragePaths paths)
 {
     private readonly ConcurrentDictionary<(string Path, DateTime Modified, long Size), string> _versionCache = new();
     private readonly ConcurrentDictionary<(string Path, DateTime Modified, long Size), string?> _manifestCache = new();
-    private readonly ConcurrentDictionary<string, (DateTime AppsModified, List<InstalledBinary> Binaries)> _scoopCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string Finished, List<InstalledBinary> Binaries)> _scoopCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<string> DefaultScoopRoots()
     {
@@ -92,41 +112,55 @@ public sealed partial class BinaryScanner(StoragePaths paths)
         }
     }
 
-    public IEnumerable<InstalledBinary> ScanScoop(string scoopRoot)
+    public IEnumerable<InstalledBinary> ScanScoop(string scoopRoot) => ScanScoop(FinishedScoopApps<DatabaseEngineType>(scoopRoot, DatabaseEngineTypeExtensions.MatchScoopApp));
+
+    private IEnumerable<InstalledBinary> ScanScoop(List<(string App, DatabaseEngineType Kind, string Directory)> apps)
     {
-        var apps = Path.Combine(scoopRoot, "apps");
-        if (!Directory.Exists(apps)) yield break;
-        foreach (var appDir in SafeDirs(apps))
+        foreach (var (app, engine, dir) in apps)
         {
-            var appName = Path.GetFileName(appDir);
-            if (DatabaseEngineTypeExtensions.MatchScoopApp(appName) is not { } engine) continue;
-            var current = Path.Combine(appDir, "current");
-            if (!Directory.Exists(current)) continue;
-            var resolved = ResolveLink(current);
-            var version = ReadScoopManifestVersionCached(resolved) ?? Path.GetFileName(resolved);
-            if (Inspect(engine, resolved, BinarySource.Scoop, version) is { } b) yield return b with { PackageName = appName };
+            var version = ReadScoopManifestVersionCached(dir) ?? Path.GetFileName(dir);
+            if (Inspect(engine, dir, BinarySource.Scoop, version) is { } b) yield return b with { PackageName = app };
         }
+    }
+
+    /// <summary>
+    /// Apps of one kind (database engines or runtimes) Scoop finished installing, with the version folder their
+    /// "current" link points to. An app whose install failed keeps its folder and link but has no manifest
+    /// (<see cref="ScoopCli.ManifestPath"/>), so it is left out until Scoop installs it again.
+    /// </summary>
+    private static List<(string App, T Kind, string Directory)> FinishedScoopApps<T>(string scoopRoot, Func<string?, T?> match) where T : struct
+    {
+        List<(string, T, string)> found = [];
+        foreach (var appDir in SafeDirs(Path.Combine(scoopRoot, "apps")))
+        {
+            var app = Path.GetFileName(appDir);
+            if (match(app) is not { } kind) continue;
+            var current = Path.Combine(appDir, "current");
+            if (ScoopCli.ManifestPath(current) is not null) found.Add((app, kind, ResolveLink(current)));
+        }
+        return found;
     }
 
     private IReadOnlyList<InstalledBinary> ScanScoopCached(string scoopRoot)
     {
         var apps = Path.Combine(scoopRoot, "apps");
         if (!Directory.Exists(apps)) return [];
+        // Keyed on which apps are installed and the versions they point to: an install, a repaired one or a
+        // `scoop update` finishes inside apps\<app>, which leaves the time of the apps folder itself unchanged.
+        var finished = FinishedScoopApps<DatabaseEngineType>(scoopRoot, DatabaseEngineTypeExtensions.MatchScoopApp);
+        var fingerprint = string.Join('|', finished.Select(a => $"{a.App}={a.Directory}"));
         var key = NormalizeKey(apps);
-        var mtime = Directory.GetLastWriteTimeUtc(apps);
-        if (_scoopCache.TryGetValue(key, out var cached) && cached.AppsModified == mtime && cached.Binaries.TrueForAll(b => File.Exists(b.ServerBinaryPath)))
+        if (_scoopCache.TryGetValue(key, out var cached) && cached.Finished == fingerprint && cached.Binaries.TrueForAll(b => File.Exists(b.ServerBinaryPath)))
             return cached.Binaries;
-        var list = ScanScoop(scoopRoot).ToList();
-        _scoopCache[key] = (mtime, list);
+        var list = ScanScoop(finished).ToList();
+        _scoopCache[key] = (fingerprint, list);
         return list;
     }
 
     public async Task<List<InstalledBinary>> DetectAsync(string directory, CancellationToken ct = default)
     {
         List<InstalledBinary> results = [];
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return results;
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        if (Path.GetFileName(root).Equals("bin", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(root) is { } parent) root = parent;
+        if (CustomRoot(directory) is not { } root) return results;
 
         foreach (var engine in Enum.GetValues<DatabaseEngineType>())
         {
@@ -148,6 +182,110 @@ public sealed partial class BinaryScanner(StoragePaths paths)
         return results;
     }
 
+    /// <summary>PHP and Node.js: KuraTako's own downloads, then each Scoop root, then the custom folders.</summary>
+    public List<InstalledRuntime> ScanRuntimes(IReadOnlyList<string> scoopRoots, IReadOnlyList<string> customDirectories)
+    {
+        List<InstalledRuntime> results = [.. ScanManagedRuntimes()];
+        foreach (var root in scoopRoots) results.AddRange(ScanScoopRuntimes(root));
+        foreach (var directory in customDirectories) results.AddRange(DetectRuntimes(directory));
+        return results
+            .DistinctBy(r => (r.Runtime, NormalizeKey(r.ExecutablePath)))
+            .OrderBy(r => r.Runtime).ThenByDescending(r => r.SemanticVersion).ThenBy(r => r.Source).ToList();
+    }
+
+    public IEnumerable<InstalledRuntime> ScanManagedRuntimes()
+    {
+        if (!Directory.Exists(paths.BinDirectory)) yield break;
+        foreach (var runtime in Enum.GetValues<RuntimeType>())
+        {
+            var dir = Path.Combine(paths.BinDirectory, runtime.Metadata().Id);
+            if (!Directory.Exists(dir)) continue;
+            foreach (var v in SafeDirs(dir))
+                if (InspectRuntime(runtime, v, BinarySource.ManagedDownload, Path.GetFileName(v)) is { } r) yield return r;
+        }
+    }
+
+    public IEnumerable<InstalledRuntime> ScanScoopRuntimes(string scoopRoot)
+    {
+        foreach (var (app, runtime, dir) in FinishedScoopApps<RuntimeType>(scoopRoot, RuntimeTypeExtensions.MatchScoopApp))
+            if (InspectRuntime(runtime, dir, BinarySource.Scoop, ReadScoopManifestVersionCached(dir)) is { } r) yield return r with { PackageName = app };
+    }
+
+    /// <summary>
+    /// PHP and Node.js in a folder the user added. Nothing is run (a PHP missing its Visual C++ runtime would make
+    /// Windows show an error dialog): the version comes from the executable's version resource, then the folder name.
+    /// </summary>
+    public static List<InstalledRuntime> DetectRuntimes(string directory) =>
+        CustomRoot(directory) is { } root
+            ? Enum.GetValues<RuntimeType>().Select(r => InspectRuntime(r, root, BinarySource.Custom, null)).OfType<InstalledRuntime>().ToList()
+            : [];
+
+    private static InstalledRuntime? InspectRuntime(RuntimeType runtime, string root, BinarySource source, string? version)
+    {
+        var exe = Path.Combine(root, runtime.Metadata().Executable);
+        if (!File.Exists(exe)) return null;
+        return new InstalledRuntime
+        {
+            Runtime = runtime, Version = version ?? ReadFileVersion(exe) ?? FallbackVersion(root), Source = source,
+            RootDirectory = root, ExecutablePath = exe,
+            Build = runtime == RuntimeType.Php ? PhpBuild(root) : null,
+            Architecture = ReadPeArchitecture(exe),
+        };
+    }
+
+    /// <summary>
+    /// <c>TS</c> or <c>NTS</c>, from the core DLL a PHP build ships next to php.exe: <c>php8ts.dll</c> (<c>php7ts.dll</c>,
+    /// ...) is thread safe, <c>php8.dll</c> is not. Null when neither is there.
+    /// </summary>
+    public static string? PhpBuild(string root)
+    {
+        string? build = null;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(root, "php*.dll"))
+            {
+                var match = PhpCoreDllPattern().Match(Path.GetFileName(file));
+                if (!match.Success) continue;
+                if (match.Groups[1].Success) return "TS";
+                build = "NTS";
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return build;
+    }
+
+    /// <summary>The machine type in an executable's PE header, without running it.</summary>
+    public static System.Runtime.InteropServices.Architecture? ReadPeArchitecture(string executable)
+    {
+        try
+        {
+            using var file = File.OpenRead(executable);
+            Span<byte> dos = stackalloc byte[64];
+            if (file.ReadAtLeast(dos, dos.Length, throwOnEndOfStream: false) < dos.Length || dos[0] != 'M' || dos[1] != 'Z') return null;
+            var offset = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(dos[0x3C..]);
+            if (offset < dos.Length || offset > file.Length - 6) return null;
+            file.Position = offset;
+            Span<byte> pe = stackalloc byte[6];
+            if (file.ReadAtLeast(pe, pe.Length, throwOnEndOfStream: false) < pe.Length || !pe[..4].SequenceEqual("PE\0\0"u8)) return null;
+            return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(pe[4..]) switch
+            {
+                0x8664 => System.Runtime.InteropServices.Architecture.X64,
+                0x014C => System.Runtime.InteropServices.Architecture.X86,
+                0xAA64 => System.Runtime.InteropServices.Architecture.Arm64,
+                _ => null,
+            };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>The root of a folder the user added: picking its <c>bin</c> subfolder means the folder above it.</summary>
+    private static string? CustomRoot(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return null;
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        return Path.GetFileName(root).Equals("bin", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(root) is { } parent ? parent : root;
+    }
+
     private static InstalledBinary? Inspect(DatabaseEngineType engine, string root, BinarySource source, string version)
     {
         var meta = engine.Metadata();
@@ -167,14 +305,14 @@ public sealed partial class BinaryScanner(StoragePaths paths)
 
     public static string? ReadScoopManifestVersion(string dir)
     {
-        var path = Path.Combine(dir, "manifest.json");
-        try { return File.Exists(path) ? ParseManifestVersion(File.ReadAllBytes(path)) : null; }
+        var path = ScoopCli.ManifestPath(dir);
+        try { return path is not null ? ParseManifestVersion(File.ReadAllBytes(path)) : null; }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
     }
 
     private string? ReadScoopManifestVersionCached(string dir)
     {
-        var path = Path.Combine(dir, "manifest.json");
+        if (ScoopCli.ManifestPath(dir) is not { } path) return null;
         try
         {
             var info = new FileInfo(path);
@@ -250,4 +388,7 @@ public sealed partial class BinaryScanner(StoragePaths paths)
 
     [GeneratedRegex(@"(?<![0-9.])\d+(?:\.\d+){1,3}(?![0-9])")]
     private static partial Regex VersionPattern();
+
+    [GeneratedRegex(@"^php\d+(ts)?\.dll$", RegexOptions.IgnoreCase)]
+    private static partial Regex PhpCoreDllPattern();
 }

@@ -7,6 +7,32 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+### 新增
+- 通知區域（工作列右下角）圖示：按一下開啟視窗；右鍵選單可看執行中數量、啟動／停止／重新啟動各實例、複製連線網址、全部啟動／全部停止，並可開啟版本中心與設定。選單跟隨系統深淺色
+- 關閉視窗時縮到通知區域，資料庫繼續執行（可在設定關閉）；第一次會以通知說明。視窗隱藏時，資料庫異常結束、錯誤與 Scoop 作業完成都會以通知告知
+- 「關店」：左側與圖示選單都有，一律先停止所有資料庫再結束 KuraTako
+- 版本中心可移除已安裝的版本：Scoop 套件以 `scoop uninstall` 移除，KuraTako 下載的版本刪除資料夾，自訂資料夾只從清單移除；仍有實例使用時會列出這些實例，不能移除。「以 Scoop 安裝」清單中標示「已安裝」的套件也有移除按鈕
+- Scoop 上次沒有裝完的套件，在版本中心標示「上次安裝未完成」，可以「重新安裝」，或直接移除留下的檔案
+- 解除安裝 KuraTako 後詢問是否一併移除 Scoop（預設「否」，會列出以 Scoop 安裝的程式）；有程式仍在執行時自動開啟工作管理員，等結束後再移除
+- 再次開啟 KuraTako 時改為顯示已在執行的視窗，不會開出第二個
+- 版本中心新增「PHP 與 Node.js」分頁：列出 Scoop、自訂資料夾中的 PHP 與 Node.js 版本（PHP 標示 TS／NTS），可用 Scoop 一鍵安裝常用版本或移除。安裝前會先說明 Scoop 對使用者環境變數的變更
+- 「開啟終端機」：開啟使用指定 PHP 或 Node.js 版本的 PowerShell，也可選擇起始資料夾。只影響那個終端機，不變更 PATH 等環境變數；PHP 會讀那個版本自己的設定檔
+- 「新增資料夾」也可加入 PHP 與 Node.js 的版本資料夾（例如 Laragon 的 `bin\php\php-8.3.30-Win32-vs16-x64`）
+- 找不到 Visual C++ 可轉散發套件時，PHP 卡片會提示並提供 Microsoft 下載頁面的連結
+- 「設為預設」：選擇新開的終端機使用的 PHP 與 Node.js 版本，取代 Laragon 的版本切換。第一次設定時把 KuraTako 的資料夾加到使用者 PATH，之後切換不再變更環境變數，已開啟的終端機也立即生效；不需要系統管理員權限，Laragon 等自訂資料夾的版本也可以。通知區域選單也能切換
+- 版本中心顯示新開的終端機實際會用到哪個版本；系統 PATH 中的版本（例如 Node.js 官方安裝程式、Laragon 的「加入 PATH」）優先時，列出要自行移除的項目
+- KuraTako 以外的 Scoop 作業改動 PATH 或 `PHP_INI_SCAN_DIR` 時，版本中心會提示並可一鍵「恢復」；由 KuraTako 執行的 Scoop 作業完成後自動恢復
+- PHP 擴充：在版本中心勾選要啟用的 PHP 附帶擴充（`pdo_mysql`、`pgsql`、`mbstring` 等），寫在 KuraTako 自己的設定檔，不修改 php.ini。已在 php.ini 啟用的會略過，避免重複載入的警告
+
+### 修正
+- Redis 被外部結束或當掉時，KuraTako 要一分多鐘才顯示「異常結束」：現在幾秒內就會發現
+- Scoop 安裝中途失敗（例如建立 shim 時找不到剛解壓縮的檔案）後，版本中心不再把該套件顯示為已安裝，也不會掃描到這個未完成的版本：現在以 Scoop 安裝完成時寫入的 `scoop-manifest.json`（舊版為 `manifest.json`）判斷，「安裝」按鈕會重新出現，再按一次 Scoop 就會先清除失敗的安裝再重新安裝
+- 版本中心的安裝過程不再在最後出現一大段 `#< CLIXML` XML：Scoop 的進度訊息與錯誤會逐行即時顯示為一般文字
+- 第一次以 Scoop 安裝 MariaDB 等套件時，常因防毒軟體還在掃描剛解壓縮的檔案而失敗（`Can't shim …`）：現在會自動等 10 秒重試，最多 2 次，Scoop 會先清除失敗的安裝；仍失敗時，摘要會顯示這一行並說明原因
+- 在 Scoop 外完成或修復的安裝（以及 `scoop update` 換版），重新掃描時都會反映出來，不再沿用舊的掃描結果
+
 ## [0.1.0] - 2026-12-18
 
 ### 新增
@@ -45,5 +71,6 @@
 - 協定與資料安全邊界：修正 BSON 解析整數溢位、巢狀越界讀取、日期超出範圍、字串缺少 NUL 結尾與無上限遞迴堆疊溢位，以及 OP_MSG 檔頭長度校驗；修正 RESP Bulk 字串長度溢位與結尾 CRLF 檢查
 - 行程與檔案安全邊界：修正 `StartAsync` 取消時洩漏子行程與併發啟動競態、修正 `InstanceRepository.LoadInstances` 因非標準 GUID 資料夾別名重複載入實例、修正 `AnsiText.Strip` 依 ECMA-48 處理非英文字母終止碼、修正 `ScoopCli.SummarizeFailure` 受 PowerShell CLIXML 干擾、修正 MySQL／MariaDB 設定檔路徑雙引號跳脫與 Unicode 換行／控制字元過濾、修正 `BinaryScanner.ScanAsync` 路徑未正規化導致重複項目
 
-[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Nero03026/KuraTako-Windows/releases/tag/v0.1.0

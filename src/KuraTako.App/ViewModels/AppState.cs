@@ -5,6 +5,7 @@ using KuraTako.Core.Engines;
 using KuraTako.Core.Models;
 using KuraTako.Core.Networking;
 using KuraTako.Core.Processes;
+using KuraTako.Core.Runtimes;
 using KuraTako.Core.Storage;
 using Microsoft.UI.Dispatching;
 
@@ -13,11 +14,16 @@ namespace KuraTako.App.ViewModels;
 public sealed class AppState : ObservableObject
 {
     public const string HomeVariable = "KURATAKO_HOME";
+    /// <summary>Development only: the HKCU key to keep user variables in instead of <c>Environment</c>, so trying the
+    /// default PHP / Node.js versions leaves the real PATH alone.</summary>
+    public const string EnvironmentKeyVariable = "KURATAKO_ENVIRONMENT_KEY";
 
     private readonly DispatcherQueue _dispatcher;
     private readonly string _settingsFile;
     private readonly DispatcherQueueTimer _monitor;
     private HashSet<string> _installedScoopPackages = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _unfinishedScoopPackages = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _removableScoopPackages = new(StringComparer.OrdinalIgnoreCase);
     private Task _scoopTask = Task.CompletedTask;
 
     public AppState(DispatcherQueue dispatcher)
@@ -30,13 +36,22 @@ public sealed class AppState : ObservableObject
         Paths.EnsureBaseDirectoriesExist();
         Repository = new InstanceRepository(Paths);
         Scanner = new BinaryScanner(Paths);
+        var environmentKey = Environment.GetEnvironmentVariable(EnvironmentKeyVariable);
+        RuntimeDefaults = new RuntimeDefaults(Paths,
+            new RegistryUserEnvironment(string.IsNullOrWhiteSpace(environmentKey) ? RegistryUserEnvironment.UserKey : environmentKey.Trim()),
+            new WindowsJunctions());
         Processes = new InstanceProcessManager(new WindowsPortOwnerLookup());
         Processes.LogsAppended += (id, lines) => OnUi(() => Find(id)?.AppendLogs(lines));
         Processes.ProcessExitedUnexpectedly += (id, code) => OnUi(() =>
         {
             if (Find(id) is not { } vm) return;
             vm.MarkStopped();
-            if (code != 0) { vm.Status = InstanceStatus.Error; vm.LastError = $"服務行程異常結束（exit code {code}），請查看日誌。"; }
+            if (code != 0)
+            {
+                vm.Status = InstanceStatus.Error;
+                vm.LastError = $"服務行程異常結束（exit code {code}），請查看日誌。";
+                Notify($"{vm.Name}：{vm.LastError}", isError: true);
+            }
             OnPropertyChanged(nameof(RunningCount));
         });
 
@@ -48,15 +63,35 @@ public sealed class AppState : ObservableObject
     public StoragePaths Paths { get; }
     public InstanceRepository Repository { get; }
     public BinaryScanner Scanner { get; }
+    public RuntimeDefaults RuntimeDefaults { get; }
     public InstanceProcessManager Processes { get; }
     public BatchObservableCollection<InstanceViewModel> Instances { get; } = [];
     public BatchObservableCollection<InstalledBinary> Binaries { get; } = [];
+    public BatchObservableCollection<InstalledRuntime> Runtimes { get; } = [];
     public IReadOnlyList<string> ScoopRoots { get; private set; } = [];
 
     public AppSettings Settings { get; private set => Set(ref field, value); } = null!;
     public bool IsScanning { get; private set => Set(ref field, value); }
     public bool HasScannedBinaries { get; private set => Set(ref field, value); }
     public ScoopJob? ScoopJob { get; private set => Set(ref field, value); }
+    /// <summary>The Version Center shows PHP and Node.js rather than the databases; kept while the app runs.</summary>
+    public bool VersionCenterShowsRuntimes { get; set; }
+    /// <summary>
+    /// No vcruntime140.dll in the system folder: PHP for Windows needs the Visual C++ Redistributable, whose
+    /// installer requires administrator rights, so KuraTako can only point to it.
+    /// </summary>
+    public bool IsVcRuntimeMissing { get; private set => Set(ref field, value); }
+    /// <summary>Which PHP and Node.js new terminals use, read from PATH (<see cref="RefreshDefaultsAsync"/>).</summary>
+    public IReadOnlyDictionary<RuntimeType, RuntimeDefaultStatus> DefaultStatuses { get; private set => Set(ref field, value); } =
+        new Dictionary<RuntimeType, RuntimeDefaultStatus>();
+    public bool IsChangingDefault { get; private set => Set(ref field, value); }
+
+    public RuntimeDefaultStatus? DefaultStatus(RuntimeType runtime) => DefaultStatuses.GetValueOrDefault(runtime);
+
+    /// <summary>The version KuraTako's default points to, when it is one of the versions found.</summary>
+    public InstalledRuntime? DefaultRuntime(RuntimeType runtime) => DefaultStatus(runtime) is { IsManaged: true, TargetMissing: false, Target: { } target }
+        ? RuntimeDefaults.Find(Runtimes.Where(r => r.Runtime == runtime), Path.Combine(target, runtime.Metadata().Executable))
+        : null;
 
     public int RunningCount => Instances.Count(i => i.Status == InstanceStatus.Running);
     public bool AnyActive => Instances.Any(i => i.Status is not (InstanceStatus.Stopped or InstanceStatus.Error));
@@ -64,6 +99,8 @@ public sealed class AppState : ObservableObject
     public string ScoopInstallRoot => ScoopCli.UserRoot();
     public bool IsScoopInstalled => ScoopCli.IsInstalled(ScoopInstallRoot);
     public bool IsScoopPackageInstalled(ScoopPackage package) => _installedScoopPackages.Contains(package.Name);
+    /// <summary>A failed install of the package is left in the user's Scoop (<see cref="ScoopCli.IsUnfinished"/>).</summary>
+    public bool IsScoopPackageUnfinished(ScoopPackage package) => _unfinishedScoopPackages.Contains(package.Name);
 
     public event Action<string, bool>? Notified;
     public event Action<ScoopJob>? ScoopJobFinished;
@@ -127,6 +164,19 @@ public sealed class AppState : ObservableObject
     public Task StartAllAsync() => Task.WhenAll(Instances.Where(i => i.CanStart).ToList().Select(StartAsync));
     public Task StopAllAsync() => Task.WhenAll(Instances.Where(i => i.IsActive).ToList().Select(StopAsync));
 
+    /// <summary>
+    /// For logoff and shutdown, where Windows may end the process as soon as the UI thread returns: stops every
+    /// database on the thread pool and blocks until they are down or <paramref name="limit"/> has passed.
+    /// </summary>
+    public void StopAllBlocking(TimeSpan limit)
+    {
+        var active = Instances.Where(i => i.IsActive).Select(i => i.Instance).ToList();
+        if (active.Count == 0) return;
+        var stops = Task.Run(() => Task.WhenAll(active.Select(i => Processes.StopAsync(i, Paths.InstanceLayout(i.Id)))));
+        try { stops.Wait(limit); }
+        catch (AggregateException) { }
+    }
+
     public async Task TestConnectionAsync(InstanceViewModel vm)
     {
         if (vm.IsTestingConnection) return;
@@ -181,6 +231,95 @@ public sealed class AppState : ObservableObject
         OnPropertyChanged(nameof(RunningCount));
     }
 
+    public BinaryRemoval? RemovalFor(InstalledBinary binary) => BinaryRemoval.For(binary, ScoopInstallRoot, Paths);
+    public BinaryRemoval? RemovalFor(InstalledRuntime runtime) => BinaryRemoval.For(runtime, ScoopInstallRoot, Paths);
+    /// <summary>Removing the package from the user's Scoop, installed or <see cref="IsScoopPackageUnfinished">unfinished</see>.</summary>
+    public BinaryRemoval? RemovalFor(ScoopPackage package) =>
+        _removableScoopPackages.Contains(package.Name) ? BinaryRemoval.ForScoopPackage(package.Name, ScoopInstallRoot) : null;
+    public List<InstanceViewModel> InstancesUsing(BinaryRemoval removal) => Instances.Where(i => removal.IsUsedBy(i.Instance)).ToList();
+
+    /// <summary>Removes an installed version as <see cref="RemovalFor(InstalledBinary)"/> describes; the caller has confirmed.</summary>
+    public Task RemoveBinaryAsync(InstalledBinary binary) =>
+        RemovalFor(binary) is { } removal ? RemoveAsync(removal, $"{binary.Engine.DisplayName()} {binary.Version}", null) : Task.CompletedTask;
+
+    /// <summary>Removes a PHP or Node.js version as <see cref="RemovalFor(InstalledRuntime)"/> describes; the caller has confirmed.</summary>
+    public Task RemoveRuntimeAsync(InstalledRuntime runtime) =>
+        RemovalFor(runtime) is { } removal ? RemoveAsync(removal, runtime.DisplayName, runtime.Runtime) : Task.CompletedTask;
+
+    /// <summary>Opens a terminal whose PATH (and, for PHP, ini folders) use <paramref name="runtime"/>; nothing global changes.</summary>
+    public void OpenRuntimeTerminal(InstalledRuntime runtime, string? workingDirectory = null)
+    {
+        var folder = workingDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        try { Shell.OpenPowerShell(RuntimeTerminal.Script(runtime, folder), RuntimeTerminal.WindowTitle(runtime), Settings.PreferredTerminal); }
+        catch (InvalidOperationException e) { Notify(e.Message, isError: true); }
+    }
+
+    /// <summary>Which bundled extensions <paramref name="php"/> loads; null, after a notice, when that can't be read.</summary>
+    public async Task<PhpExtensionSettings?> ReadPhpExtensionsAsync(InstalledRuntime php)
+    {
+        try { return await Task.Run(() => PhpExtensions.Read(php.RootDirectory)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Notify($"無法讀取 {php.DisplayName} 的設定：{e.Message}", isError: true);
+            return null;
+        }
+    }
+
+    public async Task SavePhpExtensionsAsync(InstalledRuntime php, PhpExtensionSettings settings, IReadOnlySet<string> chosen)
+    {
+        try
+        {
+            await Task.Run(() => PhpExtensions.Save(settings, chosen));
+            Notify($"已更新 {php.DisplayName} 的擴充，之後執行的 php 指令就會套用。");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Notify($"無法寫入 {settings.ConfigFile}：{e.Message}", isError: true);
+        }
+    }
+
+    /// <summary>Removes the package from the user's Scoop (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
+    public Task RemoveScoopPackageAsync(ScoopPackage package) =>
+        RemovalFor(package) is { } removal ? RemoveAsync(removal, package.DisplayName, package.Runtime) : Task.CompletedTask;
+
+    /// <summary>The runtime whose default version lives in what <paramref name="removal"/> deletes: removing it would leave new terminals without one.</summary>
+    public RuntimeType? DefaultUsing(BinaryRemoval removal) =>
+        Enum.GetValues<RuntimeType>().Where(r => RuntimeDefaults.IsWithin(DefaultStatus(r), removal.Directory)).Select(r => (RuntimeType?)r).FirstOrDefault();
+
+    /// <param name="runtime">The PHP or Node.js a Scoop package holds: Scoop changes the user's variables when it removes one.</param>
+    private async Task RemoveAsync(BinaryRemoval removal, string label, RuntimeType? runtime)
+    {
+        if (InstancesUsing(removal) is { Count: > 0 } users)
+        {
+            Notify($"仍有實例使用 {label}（{string.Join("、", users.Select(u => u.Name))}），請先刪除這些實例。", isError: true);
+            return;
+        }
+        if (DefaultUsing(removal) is { } inUse)
+        {
+            Notify($"{label} 是目前預設的 {inUse.DisplayName()} 版本，請先把其他版本設為預設，或取消預設。", isError: true);
+            return;
+        }
+        switch (removal.Kind)
+        {
+            case BinaryRemovalKind.ForgetFolder:
+                SaveSettings(Settings with { CustomBinaryDirectories = Settings.CustomBinaryDirectories.Where(d => !string.Equals(d, removal.Directory, StringComparison.OrdinalIgnoreCase)).ToList() });
+                await RescanBinariesAsync();
+                break;
+            case BinaryRemovalKind.DeleteFolder:
+                try { await Task.Run(() => Directory.Delete(removal.Directory, recursive: true)); Notify($"已刪除 {label}。"); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Notify($"無法完整刪除 {label}：{e.Message}", isError: true); }
+                await RescanBinariesAsync();
+                break;
+            case BinaryRemovalKind.ScoopUninstall:
+                var root = removal.ScoopRoot!;
+                var package = removal.Package!;
+                await StartScoopJob(new ScoopJob(package, "移除"),
+                    [(ScoopCli.UninstallPackage(root, package, ScoopCli.PowerShellPath()), () => !Directory.Exists(removal.Directory))],
+                    $"已從 Scoop 移除 {package}。", runtime);
+                break;
+        }
+    }
+
     public int ReferenceCount(InstalledBinary binary) => Instances.Count(i =>
         i.Engine == binary.Engine &&
         (string.Equals(i.Instance.ServerBinaryPath, binary.ServerBinaryPath, StringComparison.OrdinalIgnoreCase) ||
@@ -193,88 +332,171 @@ public sealed class AppState : ObservableObject
         try
         {
             var settings = Settings;
-            var (roots, found, installedPkgs) = await Task.Run(async () =>
+            var userRoot = ScoopInstallRoot;
+            var (roots, found, runtimes, installedPkgs, unfinishedPkgs, removablePkgs, vcMissing) = await Task.Run(async () =>
             {
                 var allRoots = BinaryScanner.DefaultScoopRoots();
                 var scanRoots = settings.AutoScanScoop ? allRoots : [];
                 var binaries = await Scanner.ScanAsync(scanRoots, settings.CustomBinaryDirectories).ConfigureAwait(false);
+                var runtimes = Scanner.ScanRuntimes(scanRoots, settings.CustomBinaryDirectories);
                 var pkgs = new HashSet<string>(
                     ScoopCatalog.All.Where(p => allRoots.Any(r => ScoopCli.IsInstalled(r, p))).Select(p => p.Name),
                     StringComparer.OrdinalIgnoreCase);
-                return (scanRoots, binaries, pkgs);
+                // Only the user's own Scoop: KuraTako can't uninstall from the global one, which needs administrator rights.
+                var unfinished = new HashSet<string>(
+                    ScoopCatalog.All.Where(p => !pkgs.Contains(p.Name) && ScoopCli.IsUnfinished(userRoot, p.Name)).Select(p => p.Name),
+                    StringComparer.OrdinalIgnoreCase);
+                var removable = new HashSet<string>(
+                    ScoopCatalog.All.Where(p => unfinished.Contains(p.Name) || ScoopCli.IsInstalled(userRoot, p.Name)).Select(p => p.Name),
+                    StringComparer.OrdinalIgnoreCase);
+                var vcMissing = !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vcruntime140.dll"));
+                return (scanRoots, binaries, runtimes, pkgs, unfinished, removable, vcMissing);
             });
             ScoopRoots = roots;
             _installedScoopPackages = installedPkgs;
+            _unfinishedScoopPackages = unfinishedPkgs;
+            _removableScoopPackages = removablePkgs;
+            IsVcRuntimeMissing = vcMissing;
             Binaries.ReplaceAll(found);
+            Runtimes.ReplaceAll(runtimes);
             OnPropertyChanged(nameof(ScoopRoots));
+            await RefreshDefaultsAsync();
         }
         finally { IsScanning = false; HasScannedBinaries = true; }
     }
 
-    public async Task<IReadOnlyList<InstalledBinary>> AddCustomDirectoryAsync(string directory)
+    /// <summary>Adds a folder holding database servers, PHP or Node.js; returns what was found in it.</summary>
+    public async Task<IReadOnlyList<string>> AddCustomDirectoryAsync(string directory)
     {
-        var found = await Task.Run(() => Scanner.DetectAsync(directory));
+        var (binaries, runtimes) = await Task.Run(async () => (await Scanner.DetectAsync(directory), BinaryScanner.DetectRuntimes(directory)));
+        List<string> found = [.. binaries.Select(b => $"{b.Engine.DisplayName()} {b.Version}"), .. runtimes.Select(r => r.DisplayName)];
         if (found.Count == 0) return found;
-        var root = found[0].RootDirectory;
+        var root = binaries.Count > 0 ? binaries[0].RootDirectory : runtimes[0].RootDirectory;
         if (!Settings.CustomBinaryDirectories.Contains(root, StringComparer.OrdinalIgnoreCase))
             SaveSettings(Settings with { CustomBinaryDirectories = [.. Settings.CustomBinaryDirectories, root] });
         await RescanBinariesAsync();
         return found;
     }
 
-    public async Task RemoveCustomDirectoryAsync(InstalledBinary binary)
+    public Task InstallScoopAsync()
     {
-        if (ReferenceCount(binary) > 0) { Notify($"仍有實例正在使用 {binary.Engine.DisplayName()} {binary.Version}，請先刪除這些實例。", isError: true); return; }
-        SaveSettings(Settings with { CustomBinaryDirectories = Settings.CustomBinaryDirectories.Where(d => !string.Equals(d, binary.RootDirectory, StringComparison.OrdinalIgnoreCase)).ToList() });
-        await RescanBinariesAsync();
+        var root = ScoopInstallRoot;
+        return StartScoopJob(new ScoopJob("Scoop", "安裝"), [(ScoopCli.InstallScoop(root, ScoopCli.PowerShellPath()), () => ScoopCli.IsInstalled(root))],
+            "現在可以在版本中心一鍵安裝各個資料庫版本。");
     }
 
-    public Task InstallScoopAsync() => StartScoopJob("Scoop", installScoop: true, package: null);
-    public Task InstallScoopPackageAsync(ScoopPackage package) => StartScoopJob(package.DisplayName, installScoop: !IsScoopInstalled, package);
-    public Task CancelScoopJobAsync() { ScoopJob?.Cancel(); return _scoopTask; }
-
-    private Task StartScoopJob(string title, bool installScoop, ScoopPackage? package)
-    {
-        if (IsScoopBusy) { Notify("另一項 Scoop 安裝正在進行，請等它完成後再試。", isError: true); return _scoopTask; }
-        var job = new ScoopJob(title);
-        ScoopJob = job;
-        OnPropertyChanged(nameof(IsScoopBusy));
-        if (!Settings.AutoScanScoop) SaveSettings(Settings with { AutoScanScoop = true });
-        return _scoopTask = RunScoopJobAsync(job, installScoop, package);
-    }
-
-    private async Task RunScoopJobAsync(ScoopJob job, bool installScoop, ScoopPackage? package)
+    public Task InstallScoopPackageAsync(ScoopPackage package)
     {
         var root = ScoopInstallRoot;
         var ps = ScoopCli.PowerShellPath();
-        List<(CommandSpec Command, Func<bool> Done)> steps = [];
-        if (installScoop) steps.Add((ScoopCli.InstallScoop(root, ps), () => ScoopCli.IsInstalled(root)));
-        if (package is not null) steps.Add((ScoopCli.InstallPackage(root, package, ps), () => ScoopCli.IsInstalled(root, package)));
+        List<(CommandSpec, Func<bool>)> steps = [];
+        if (!IsScoopInstalled) steps.Add((ScoopCli.InstallScoop(root, ps), () => ScoopCli.IsInstalled(root)));
+        steps.Add((ScoopCli.InstallPackage(root, package, ps), () => ScoopCli.IsInstalled(root, package)));
+        return StartScoopJob(new ScoopJob(package.DisplayName, "安裝"), steps,
+            package.Name == "mongosh" ? "MongoDB 實例的「開啟 CLI」現在可以使用了。"
+            : package.Runtime is not null ? $"已加入 {package.Product.DisplayName} 的版本清單，可以用這個版本開啟終端機或設為預設了。"
+            : $"已加入 {package.Product.DisplayName} 的版本清單，可以建立實例了。", package.Runtime);
+    }
 
+    public Task CancelScoopJobAsync() { ScoopJob?.Cancel(); return _scoopTask; }
+
+    /// <param name="runtime">The PHP or Node.js the job installs or removes. Scoop then puts its own folders first on the
+    /// user PATH (and, for PHP, its own PHP_INI_SCAN_DIR), so a default version KuraTako manages is put back afterwards.</param>
+    private Task StartScoopJob(ScoopJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded, RuntimeType? runtime = null)
+    {
+        if (IsScoopBusy) { Notify("另一項 Scoop 作業正在進行，請等它完成後再試。", isError: true); return _scoopTask; }
+        ScoopJob = job;
+        OnPropertyChanged(nameof(IsScoopBusy));
+        if (!Settings.AutoScanScoop) SaveSettings(Settings with { AutoScanScoop = true });
+        return _scoopTask = RunScoopJobAsync(job, steps, succeeded, runtime);
+    }
+
+    private async Task RunScoopJobAsync(ScoopJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded, RuntimeType? runtime)
+    {
         try
         {
             foreach (var (cmd, done) in steps)
             {
-                var res = await Task.Run(() => ProcessRunner.RunAsync(cmd, ScoopCli.Timeout, job.CancellationToken, line => OnUi(() => job.Append(line))));
-                if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"安裝逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
-                if (!res.Succeeded || !done()) { job.Finish(ScoopJobState.Failed, ScoopCli.SummarizeFailure(res.Output)); return; }
+                for (var retries = 0; ; retries++)
+                {
+                    var res = await Task.Run(() => ProcessRunner.RunAsync(cmd, ScoopCli.Timeout, job.CancellationToken, line => OnUi(() => job.Append(line))));
+                    if (res.TimedOut) { job.Finish(ScoopJobState.Failed, $"{job.Verb}逾時（超過 {ScoopCli.Timeout.TotalMinutes:0} 分鐘），請檢查網路後再試一次。"); return; }
+                    if (res.Succeeded && done()) break;
+                    // A shim failure right after extracting: the antivirus is usually still scanning the new files.
+                    if (ScoopCli.RetryDelay(res.Output, retries) is not { } delay) { job.Finish(ScoopJobState.Failed, ScoopCli.DescribeFailure(res.Output)); return; }
+                    job.Append($"{ScoopCli.StepPrefix}剛解壓縮的檔案暫時無法讀取，通常是防毒軟體還在掃描新檔案。{delay.TotalSeconds:0} 秒後自動重試（第 {retries + 1} 次，最多 {ScoopCli.ShimRetryDelays.Count} 次）…");
+                    await Task.Delay(delay, job.CancellationToken);
+                }
             }
-            job.Finish(ScoopJobState.Succeeded, package switch
-            {
-                null => "現在可以在版本中心一鍵安裝各個資料庫版本。",
-                { Name: "mongosh" } => "MongoDB 實例的「開啟 CLI」現在可以使用了。",
-                _ => $"已加入 {package.Engine.DisplayName()} 的版本清單，可以建立實例了。",
-            });
+            job.Finish(ScoopJobState.Succeeded, succeeded);
         }
-        catch (OperationCanceledException) { job.Finish(ScoopJobState.Canceled, "已取消安裝。下次安裝時，Scoop 會自動清除未完成的部分。"); }
+        catch (OperationCanceledException) { job.Finish(ScoopJobState.Canceled, $"已取消{job.Verb}。下次{job.Verb}時，Scoop 會自動處理未完成的部分。"); }
         catch (System.ComponentModel.Win32Exception e) { job.Finish(ScoopJobState.Failed, $"無法啟動 Windows PowerShell：{e.Message}"); }
         finally
         {
             OnPropertyChanged(nameof(IsScoopBusy));
             OnPropertyChanged(nameof(IsScoopInstalled));
+            // Even after a failure or a cancel: Scoop may have changed the variables before it stopped.
+            if (runtime is { } changed) await RepairDefaultAfterScoopAsync(changed);
             await RescanBinariesAsync();
             foreach (var vm in Instances) vm.RefreshCli();
             ScoopJobFinished?.Invoke(job);
+        }
+    }
+
+    /// <summary>Rereads which PHP and Node.js new terminals use: other programs (Scoop, installers) change PATH too.</summary>
+    public async Task RefreshDefaultsAsync()
+    {
+        try { DefaultStatuses = await Task.Run(() => Enum.GetValues<RuntimeType>().ToDictionary(r => r, RuntimeDefaults.Status)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            DefaultStatuses = new Dictionary<RuntimeType, RuntimeDefaultStatus>();
+            Notify($"無法讀取環境變數：{e.Message}", isError: true);
+        }
+    }
+
+    /// <summary>Makes <paramref name="runtime"/> the version new terminals use; the caller has confirmed the first time.</summary>
+    public Task SetDefaultRuntimeAsync(InstalledRuntime runtime) =>
+        ChangeDefaultAsync(() => RuntimeDefaults.SetDefault(runtime), $"預設的 {runtime.Runtime.DisplayName()} 已改為 {runtime.Version}。");
+
+    /// <summary>Stops managing the default version: KuraTako's folder leaves the user PATH.</summary>
+    public Task ClearDefaultRuntimeAsync(RuntimeType runtime) =>
+        ChangeDefaultAsync(() => RuntimeDefaults.Clear(runtime), $"已取消預設的 {runtime.DisplayName()}，新開的終端機會使用 PATH 中的其他版本（如果有）。");
+
+    /// <summary>Puts back what other programs changed (<see cref="RuntimeDefaultStatus.NeedsRepair"/>).</summary>
+    public Task RepairDefaultRuntimeAsync(RuntimeType runtime) =>
+        ChangeDefaultAsync(() => RuntimeDefaults.Repair(runtime), $"已恢復預設的 {runtime.DisplayName()} 版本。");
+
+    private async Task ChangeDefaultAsync(Action change, string succeeded)
+    {
+        if (IsChangingDefault) return;
+        IsChangingDefault = true;
+        try
+        {
+            await Task.Run(change);
+            Notify(succeeded);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.SecurityException)
+        {
+            Notify($"無法變更預設版本：{e.Message}", isError: true);
+        }
+        finally
+        {
+            await RefreshDefaultsAsync();
+            IsChangingDefault = false;
+        }
+    }
+
+    private async Task RepairDefaultAfterScoopAsync(RuntimeType runtime)
+    {
+        try
+        {
+            if (await Task.Run(() => RuntimeDefaults.Repair(runtime)))
+                Notify($"Scoop 變更了環境變數，已恢復預設的 {runtime.DisplayName()} 版本。");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Notify($"無法恢復預設的 {runtime.DisplayName()} 版本：{e.Message}", isError: true);
         }
     }
 
@@ -289,7 +511,7 @@ public sealed class AppState : ObservableObject
     {
         var running = Instances.Where(i => i.Status == InstanceStatus.Running && i.Pid is not null).Select(i => (i.Id, Pid: i.Pid!.Value)).ToList();
         if (running.Count == 0) return;
-        var memory = await Task.Run(() => running.Select(r => (r.Id, Bytes: WorkingSet(r.Pid))).ToList());
+        var memory = await Task.Run(() => { Processes.PollExits(); return running.Select(r => (r.Id, Bytes: WorkingSet(r.Pid))).ToList(); });
         foreach (var (id, bytes) in memory)
             if (Find(id) is { Status: InstanceStatus.Running } vm) { vm.MemoryBytes = bytes; vm.Tick(); }
     }
