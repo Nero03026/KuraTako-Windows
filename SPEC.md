@@ -89,9 +89,15 @@
   - Node.js 套件不用 shim，而是以 `env_add_path` 把 `current`、`current\bin` 放到使用者 PATH 最前面；npm 的全域 prefix 在 `persist\<套件>\bin`，所以全域套件是每個 Scoop 套件各一份。
   - PHP 套件以 `env_set` 設定使用者環境變數 `PHP_INI_SCAN_DIR=<套件>\current\cli;…\cli\conf.d`，而這個變數全域只有一份：執行另一個版本的 `php.exe` 會讀到這個套件的 `php.ini` 與擴充，載入 API 版本不符的 DLL。
   - PHP 推薦 Thread Safe 的 `php`：只在命令列使用時兩者都可以，NTS 略快，但 Versions bucket 的舊版只有 Thread Safe（只有 `php86-nts` 提供 NTS），推薦一致的建置比較好理解。版本中心以 `php8ts.dll`／`php8.dll` 判斷並標示 TS／NTS。
-  - 版本從 Scoop 的 manifest 或 PE 檔的版本資訊讀取，自訂資料夾則退回資料夾名稱，一律不執行 `php.exe`／`node.exe`（見下方 VC++ 一節）。KuraTako 下載的版本放在 `bin\php\<版本>`、`bin\node\<版本>`。
+  - 版本從 Scoop 的 manifest 或 PE 檔的版本資訊讀取，自訂資料夾則退回資料夾名稱，一律不執行 `php.exe`／`node.exe`（見下方 VC++ 一節）。KuraTako 下載的版本放在 `bin\php\<版本>`（NTS 為 `<版本>-nts`）、`bin\node\<版本>`，版本同樣從 PE 版本資訊讀取。
   - 以 Scoop 安裝前先說明 Scoop 會變更的使用者環境：PHP 的 shim 與 `PHP_INI_SCAN_DIR`、Node.js 的使用者 PATH；系統 PATH 中的版本仍然優先。
   - 移除與資料庫相同：使用者自己的 Scoop 以 `scoop uninstall` 移除（`persist` 資料保留），自訂資料夾只從清單移除；全域 Scoop 需要系統管理員權限，不提供移除。
+- **從官方網站下載** ✅（`RuntimeReleases`、`RuntimeInstaller`，2026-12-19 查證）：不經 Scoop，也不變更任何環境變數，下載的版本與 Laragon 的一樣只是一個資料夾。卡片右上角的「從官方網站下載…」開啟對話框，讀取官方的版本清單。
+  - PHP：`downloads.php.net/~windows/releases/releases.json` 列出每個版本系列（7.4～8.6）的最新版，含 ZIP 的路徑與 SHA-256。可選 TS 或 NTS，預設 TS（與 Scoop 的推薦一致）。只提供 x64：32 位元 Windows 改用 x86，ARM64 沒有建置，以 x64 模擬執行。下一個版本發布後，舊版會移到 `releases/archives/`，所以清單較舊、下載得到 404 時改從那裡下載。
+  - 官方 ZIP 沒有 `php.ini`，也沒有啟用任何擴充：下載時一併啟用 `PhpExtensions.Recommended`（連線資料庫與 Composer 需要的擴充），之後可在「PHP 擴充」變更。
+  - Node.js：`nodejs.org/dist/index.json` 列出所有版本與 LTS 代號（排除預覽版）。預設列出每個主版本的最新版；輸入版本或 npm 範圍（`18.17`、`>=20`）可找其他版本，例如 `.nvmrc` 指定的。ARM64 有原生建置時用它，否則用 x64。SHA-256 從該版本的 `SHASUMS256.txt` 讀取。
+  - 下載到 `cache\downloads`，邊下載邊計算 SHA-256，與官方公布的不符就刪除、不解壓縮；60 秒收不到資料視為中斷。解壓縮時拒絕路徑跑出資料夾的項目，確認有 `php.exe`／`node.exe` 後，才把整個資料夾搬到 `bin\php\<版本>` 或 `bin\node\<版本>`（Node.js 去掉 ZIP 內的最上層資料夾）。取消、失敗或 KuraTako 中途結束，都不會留下不完整的版本。
+  - 進度顯示在版本中心的作業卡片，與 Scoop 作業共用，同時只能進行一項。移除時刪除資料夾。HTTP 的 User-Agent 只有 `KuraTako/<版本>`。
 - **以指定版本開啟終端機** ✅（`RuntimeTerminal`）：只影響那個終端機，不變更任何環境變數。沿用 `Shell.OpenPowerShell`，可選擇起始資料夾。
   - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
   - PHP：有 `cli` 資料夾（Scoop 的套件，或 KuraTako 為其他建置啟用了擴充）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。

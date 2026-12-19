@@ -46,7 +46,7 @@ public sealed partial class InstanceDetailView : UserControl
     public InstanceViewModel ViewModel { get; }
 
     private void OnViewModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) { if (e.PropertyName == nameof(InstanceViewModel.HasCli)) UpdateCliSection(); }
-    private void OnStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) { if (e.PropertyName == nameof(AppState.IsScoopBusy)) UpdateCliSection(); }
+    private void OnStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) { if (e.PropertyName == nameof(AppState.IsJobRunning)) UpdateCliSection(); }
 
     private void UpdateCliSection()
     {
@@ -58,7 +58,7 @@ public sealed partial class InstanceDetailView : UserControl
         var mongosh = ScoopCatalog.All.First(p => p.Name == "mongosh");
         CliMissingInfo.Title = "找不到 mongosh";
         CliMissingInfo.Message = "MongoDB 伺服器沒有附命令列工具，需另外安裝 mongosh 才能開啟 CLI。";
-        var install = new Button { Content = _state.IsScoopBusy ? "安裝進行中…" : "以 Scoop 安裝", IsEnabled = !_state.IsScoopBusy };
+        var install = new Button { Content = _state.IsJobRunning ? "安裝進行中…" : "以 Scoop 安裝", IsEnabled = !_state.IsJobRunning };
         install.Click += async (_, _) => await _window.InstallWithScoopAsync(mongosh);
         CliMissingInfo.ActionButton = install;
     }

@@ -200,8 +200,9 @@ public sealed partial class BinaryScanner(StoragePaths paths)
         {
             var dir = Path.Combine(paths.BinDirectory, runtime.Metadata().Id);
             if (!Directory.Exists(dir)) continue;
+            // The folder is named after the version, with "-nts" for PHP's NTS build: the version comes from the executable.
             foreach (var v in SafeDirs(dir))
-                if (InspectRuntime(runtime, v, BinarySource.ManagedDownload, Path.GetFileName(v)) is { } r) yield return r;
+                if (InspectRuntime(runtime, v, BinarySource.ManagedDownload, null) is { } r) yield return r;
         }
     }
 

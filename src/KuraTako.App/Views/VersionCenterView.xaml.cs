@@ -21,7 +21,7 @@ public sealed partial class VersionCenterView : UserControl
 
     private readonly AppState _state;
     private readonly MainWindow _window;
-    private ScoopJob? _job;
+    private InstallJob? _job;
 
     public VersionCenterView(AppState state, MainWindow window)
     {
@@ -53,9 +53,9 @@ public sealed partial class VersionCenterView : UserControl
 
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)
+        if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsJobRunning) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)
             or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault) or nameof(AppState.Settings)) Render();
-        if (e.PropertyName == nameof(AppState.ScoopJob)) AttachJob();
+        if (e.PropertyName == nameof(AppState.Job)) AttachJob();
     }
 
     private void OnBinariesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Render();
@@ -136,7 +136,7 @@ public sealed partial class VersionCenterView : UserControl
         else
         {
             (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Informational, "尚未安裝 Scoop", "Scoop 是不需要系統管理員權限的套件管理工具，安裝後即可在下方一鍵安裝資料庫、PHP 與 Node.js 的各個版本。");
-            var install = new Button { Content = "安裝 Scoop", Style = Ui.Resource<Style>("AccentButtonStyle"), IsEnabled = !_state.IsScoopBusy };
+            var install = new Button { Content = "安裝 Scoop", Style = Ui.Resource<Style>("AccentButtonStyle"), IsEnabled = !_state.IsJobRunning };
             install.Click += async (_, _) => await _window.InstallWithScoopAsync(null);
             ScoopInfo.ActionButton = install;
         }
@@ -160,13 +160,26 @@ public sealed partial class VersionCenterView : UserControl
     private Border BuildRuntimeCard(RuntimeType runtime)
     {
         var runtimes = _state.Runtimes.Where(r => r.Runtime == runtime).ToList();
-        var stack = Ui.Stack(spacing: 10, children: [CardHeader(AppBrushes.Accent(runtime), runtime.DisplayName(), runtimes.Count)]);
+        var download = new Button { Content = "從官方網站下載…", IsEnabled = !_state.IsJobRunning };
+        ToolTipService.SetToolTip(download, _state.IsJobRunning ? "另一項安裝或移除作業正在進行"
+            : $"從 {(runtime == RuntimeType.Php ? "windows.php.net" : "nodejs.org")} 下載官方版本，放在 KuraTako 的資料夾");
+        AutomationProperties.SetName(download, $"從官方網站下載 {runtime.DisplayName()}");
+        download.Click += async (_, _) => await DownloadAsync(runtime);
+        var header = Ui.TwoCol(CardHeader(AppBrushes.Accent(runtime), runtime.DisplayName(), runtimes.Count), download, new GridLength(1, GridUnitType.Star), GridLength.Auto);
+        var stack = Ui.Stack(spacing: 10, children: [header]);
         if (runtime == RuntimeType.Php && _state.IsVcRuntimeMissing) stack.Children.Add(VcRuntimeInfo());
         if (_state.DefaultStatus(runtime) is { } status) foreach (var element in DefaultStatusElements(status)) stack.Children.Add(element);
 
         foreach (var r in runtimes) stack.Children.Add(BuildRuntimeRow(r));
         if (PackagesExpander(ScoopCatalog.For(runtime).ToList(), runtimes.Count > 0) is { } expander) stack.Children.Add(expander);
         return Ui.Card(stack);
+    }
+
+    private async Task DownloadAsync(RuntimeType runtime)
+    {
+        if (_state.IsJobRunning) return;
+        var release = await RuntimeDownloadDialog.ShowAsync(XamlRoot, runtime, _state.DownloadFolder(runtime), () => _state.LoadReleasesAsync(runtime), _state.IsDownloaded);
+        if (release is not null) await _state.DownloadRuntimeAsync(release);
     }
 
     /// <summary>What new terminals use, and what keeps them from using the default.</summary>
@@ -316,8 +329,8 @@ public sealed partial class VersionCenterView : UserControl
         if (!installed)
         {
             var verb = unfinished ? "重新安裝" : "安裝";
-            var install = new Button { Content = verb, IsEnabled = !_state.IsScoopBusy, MinWidth = 72 };
-            ToolTipService.SetToolTip(install, _state.IsScoopBusy ? "另一項 Scoop 作業正在進行" : $"以 Scoop {verb} {package.DisplayName}");
+            var install = new Button { Content = verb, IsEnabled = !_state.IsJobRunning, MinWidth = 72 };
+            ToolTipService.SetToolTip(install, _state.IsJobRunning ? "另一項安裝或移除作業正在進行" : $"以 Scoop {verb} {package.DisplayName}");
             AutomationProperties.SetName(install, $"{verb} {package.DisplayName}");
             install.Click += async (_, _) => await _window.InstallWithScoopAsync(package);
             actions.Children.Add(install);
@@ -328,7 +341,7 @@ public sealed partial class VersionCenterView : UserControl
         {
             var remove = Ui.IconButton("\uE74D", unfinished ? $"以 Scoop 移除未完成的 {package.Name}" : $"以 Scoop 移除 {package.Name}",
                 async (_, _) => await ConfirmRemoveAsync(package.DisplayName, removal, () => _state.RemoveScoopPackageAsync(package), unfinished, runtime: package.Runtime is not null));
-            remove.IsEnabled = !_state.IsScoopBusy;
+            remove.IsEnabled = !_state.IsJobRunning;
             actions.Children.Add(remove);
         }
         return Ui.TwoCol(text, actions.Children.Count > 0 ? actions : null, new GridLength(1, GridUnitType.Star), GridLength.Auto, padding: new Thickness(0, 4, 0, 4));
@@ -423,7 +436,7 @@ public sealed partial class VersionCenterView : UserControl
         };
         // Kept enabled while instances use it: a disabled button shows no tooltip, so the dialog says why instead.
         var button = Ui.IconButton(glyph, tooltip, async (_, _) => await ConfirmRemoveAsync(label, removal, remove, runtime: runtime));
-        button.IsEnabled = removal.Kind != BinaryRemovalKind.ScoopUninstall || !_state.IsScoopBusy;
+        button.IsEnabled = removal.Kind != BinaryRemovalKind.ScoopUninstall || !_state.IsJobRunning;
         return button;
     }
 
@@ -490,10 +503,10 @@ public sealed partial class VersionCenterView : UserControl
 
     private void AttachJob()
     {
-        if (!ReferenceEquals(_job, _state.ScoopJob))
+        if (!ReferenceEquals(_job, _state.Job))
         {
             DetachJob();
-            _job = _state.ScoopJob;
+            _job = _state.Job;
             if (_job is not null)
             {
                 _job.PropertyChanged += OnJobChanged;
@@ -530,16 +543,18 @@ public sealed partial class VersionCenterView : UserControl
         JobStatus.MaxLines = job.IsRunning ? 1 : 3;
         JobRing.IsActive = job.IsRunning;
         JobRing.Visibility = JobProgress.Visibility = job.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+        JobProgress.IsIndeterminate = job.Percent is null;
+        if (job.Percent is { } percent) JobProgress.Value = percent;
         JobButton.Content = job.IsRunning ? "取消" : "關閉";
         JobIcon.Visibility = job.IsRunning ? Visibility.Collapsed : Visibility.Visible;
         (JobIcon.Glyph, var brush) = job.State switch
         {
-            ScoopJobState.Succeeded => ("\uEC61", "SystemFillColorSuccessBrush"),
-            ScoopJobState.Failed => ("\uEB90", "SystemFillColorCriticalBrush"),
+            InstallJobState.Succeeded => ("\uEC61", "SystemFillColorSuccessBrush"),
+            InstallJobState.Failed => ("\uEB90", "SystemFillColorCriticalBrush"),
             _ => ("\uE946", "SystemFillColorNeutralBrush"),
         };
         JobIcon.Foreground = Ui.Resource<Brush>(brush);
-        if (job.State == ScoopJobState.Failed) JobLogExpander.IsExpanded = true;
+        if (job.State == InstallJobState.Failed) JobLogExpander.IsExpanded = true;
     }
 
     private void OnJobButton(object sender, RoutedEventArgs e)
