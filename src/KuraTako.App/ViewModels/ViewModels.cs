@@ -97,6 +97,15 @@ public sealed class InstallJob(string subject, string verb) : ObservableObject
 
     public string Status { get; private set => Set(ref field, value); } = "準備中…";
 
+    /// <summary>When it started; the job card shows how long it has run, since extracting and the antivirus scan that
+    /// follows can take minutes without visible progress.</summary>
+    public DateTimeOffset StartedAt { get; } = DateTimeOffset.Now;
+
+    /// <summary>How long it ran, once it ended.</summary>
+    public TimeSpan? Duration { get; private set; }
+
+    public TimeSpan Elapsed => Duration ?? DateTimeOffset.Now - StartedAt;
+
     /// <summary>How far along it is, 0 to 100, when that is known (a download); null shows the bar without a value.</summary>
     public double? Percent { get; private set => Set(ref field, value); }
 
@@ -119,7 +128,7 @@ public sealed class InstallJob(string subject, string verb) : ObservableObject
     /// <summary>The current step, without adding a log line (a download's progress).</summary>
     public void Report(string status, double? percent) { if (!IsRunning) return; Status = status; Percent = percent; }
 
-    public void Finish(InstallJobState state, string status) { Status = status; State = state; }
+    public void Finish(InstallJobState state, string status) { Duration = DateTimeOffset.Now - StartedAt; Status = status; State = state; }
 }
 
 public sealed class InstanceViewModel : ObservableObject

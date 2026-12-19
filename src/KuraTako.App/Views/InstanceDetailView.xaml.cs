@@ -3,9 +3,11 @@ using System.Collections.Specialized;
 using KuraTako.App.Platform;
 using KuraTako.App.ViewModels;
 using KuraTako.Core.Binaries;
+using KuraTako.Core.Engines;
 using KuraTako.Core.Models;
 using KuraTako.Core.Processes;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace KuraTako.App.Views;
@@ -18,6 +20,8 @@ public sealed partial class InstanceDetailView : UserControl
     private ScrollViewer? _logScroller;
     private bool _suppressToggles;
     private bool _scrollPending;
+    /// <summary>The client the "open with" button starts: the one used last, when it is found.</summary>
+    private (DatabaseClient Client, string? Path)? _client;
 
     public InstanceDetailView(AppState state, MainWindow window, InstanceViewModel viewModel)
     {
@@ -33,6 +37,7 @@ public sealed partial class InstanceDetailView : UserControl
         _suppressToggles = false;
 
         UpdateCliSection();
+        UpdateClientSection();
         var layout = state.Paths.InstanceLayout(viewModel.Id);
         ServerPathText.Text = viewModel.Instance.ServerBinaryPath;
         DataPathText.Text = layout.DataDirectory;
@@ -74,8 +79,67 @@ public sealed partial class InstanceDetailView : UserControl
     private void OnOpenCli(object sender, RoutedEventArgs e)
     {
         if (ViewModel.CliCommand is not { } command) return;
-        try { Shell.OpenPowerShell(command, $"KuraTako · {ViewModel.Name}", _state.Settings.PreferredTerminal); }
+        try { Shell.OpenPowerShell(command, $"KuraTako · {ViewModel.Name}"); }
         catch (InvalidOperationException ex) { _state.Notify(ex.Message, isError: true); }
+    }
+
+    /// <summary>
+    /// The "open with" button: HeidiSQL or DBeaver (<see cref="DatabaseClients"/>), the one used last first. Its menu
+    /// picks another, or tells KuraTako where one is when it isn't found.
+    /// </summary>
+    private void UpdateClientSection()
+    {
+        var clients = DatabaseClients.For(ViewModel.Engine).Select(c => (Client: c, Path: _state.FindDatabaseClient(c))).ToList();
+        ClientSection.Visibility = clients.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (clients.Count == 0) return;
+
+        var found = clients.Where(c => c.Path is not null).ToList();
+        var preferred = found.FindIndex(c => c.Client.Id.Equals(_state.Settings.PreferredDbClient, StringComparison.OrdinalIgnoreCase));
+        _client = preferred >= 0 ? found[preferred] : found.Count > 0 ? found[0] : null;
+        OpenClientText.Text = _client is { } primary ? $"以 {primary.Client.Name} 開啟" : "以資料庫工具開啟";
+        AutomationProperties.SetName(OpenClientButton, OpenClientText.Text);
+        ClientHint.Text = found.Count > 0 ? string.Empty
+            : $"找不到 {string.Join(" 或 ", clients.Select(c => c.Client.Name))}。安裝後即可使用；裝在其他位置時，請從按鈕右側的選單指定。";
+
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        foreach (var (client, path) in clients)
+        {
+            var item = new MenuFlyoutItem { Text = path is null ? $"{client.Name}：找不到，指定位置…" : $"以 {client.Name} 開啟" };
+            if (path is not null && _client?.Client == client) item.Icon = new FontIcon { Glyph = "\uE73E" };
+            item.Click += async (_, _) =>
+            {
+                if (path is not null) _state.OpenInDatabaseClient(ViewModel, client, path);
+                else if (await PickClientAsync(client) is { } picked) _state.OpenInDatabaseClient(ViewModel, client, picked);
+                UpdateClientSection();
+            };
+            menu.Items.Add(item);
+        }
+        var locate = new MenuFlyoutSubItem { Text = "指定程式位置", Icon = new FontIcon { Glyph = "\uE838" } };
+        foreach (var (client, path) in clients)
+        {
+            var item = new MenuFlyoutItem { Text = path is null ? $"{client.Name}…" : $"{client.Name}（{path}）…" };
+            item.Click += async (_, _) => { if (await PickClientAsync(client) is not null) UpdateClientSection(); };
+            locate.Items.Add(item);
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(locate);
+        OpenClientButton.Flyout = menu;
+    }
+
+    private async Task<string?> PickClientAsync(DatabaseClient client)
+    {
+        var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(_window.AppWindow.Id) { FileTypeFilter = { ".exe" } };
+        if (await picker.PickSingleFileAsync() is not { } result) return null;
+        _state.SetDatabaseClientPath(client, result.Path);
+        return result.Path;
+    }
+
+    private void OnOpenClient(SplitButton sender, SplitButtonClickEventArgs args)
+    {
+        if (_client is { } c && c.Path is { } path) _state.OpenInDatabaseClient(ViewModel, c.Client, path);
+        // Nothing found: the menu says where to point KuraTako.
+        else OpenClientButton.Flyout?.ShowAt(OpenClientButton);
+        UpdateClientSection();
     }
 
     private void OnEditConfig(object sender, RoutedEventArgs e) => OpenExisting(_state.Paths.InstanceLayout(ViewModel.Id).ConfigFile(ViewModel.Engine), "設定檔尚未產生，請先啟動一次實例。");

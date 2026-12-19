@@ -114,6 +114,15 @@
                 </Grid>
               </StackPanel>
               <InfoBar x:Name="CliMissingInfo" Severity="Informational" IsClosable="False" IsOpen="False" />
+              <StackPanel x:Name="ClientSection" Spacing="4">
+                <TextBlock Text="資料庫工具" Style="{StaticResource LabelStyle}" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                  <SplitButton x:Name="OpenClientButton" Click="OnOpenClient" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8A7;" FontSize="14" /><TextBlock x:Name="OpenClientText" /></StackPanel>
+                  </SplitButton>
+                  <TextBlock x:Name="ClientHint" VerticalAlignment="Center" TextWrapping="Wrap" Opacity="0.7" Style="{StaticResource CaptionTextBlockStyle}" />
+                </StackPanel>
+              </StackPanel>
               <StackPanel Orientation="Horizontal" Spacing="12">
                 <Button Click="OnTestConnection" AutomationProperties.Name="測試連線" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
                   <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8CE;" FontSize="14" /><TextBlock Text="測試連線" /></StackPanel>

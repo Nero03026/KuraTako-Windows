@@ -55,7 +55,26 @@ public class ModelSerializationTests
         Assert.True(settings.AutoScanScoop);
         Assert.True(settings.CloseToTray);
         Assert.False(settings.TrayHintShown);
-        Assert.Equal("wt.exe", settings.PreferredTerminal);
+        Assert.Empty(settings.DatabaseClientPaths);
+        Assert.Null(settings.PreferredDbClient);
+    }
+
+    [Fact]
+    public void SettingsFromEarlierVersionsStillLoad()
+    {
+        // Settings later versions dropped (the terminal choice, the project terminal's folders) are ignored.
+        var settings = KuraTakoJson.Deserialize<AppSettings>("""
+            { "preferredTerminal": "wt.exe", "recentProjectFolders": ["D:\\work"], "closeToTray": false }
+            """)!;
+        Assert.False(settings.CloseToTray);
+
+        var back = KuraTakoJson.Deserialize<AppSettings>(KuraTakoJson.Serialize(settings with
+        {
+            PreferredDbClient = "heidisql",
+            DatabaseClientPaths = new Dictionary<string, string> { ["heidisql"] = @"D:\工具\HeidiSQL\heidisql.exe" },
+        }))!;
+        Assert.Equal("heidisql", back.PreferredDbClient);
+        Assert.Equal(@"D:\工具\HeidiSQL\heidisql.exe", back.DatabaseClientPaths["heidisql"]);
     }
 
     [Fact]

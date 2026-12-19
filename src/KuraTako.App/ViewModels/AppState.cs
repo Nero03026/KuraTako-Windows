@@ -262,35 +262,48 @@ public sealed class AppState : ObservableObject
     public void OpenRuntimeTerminal(InstalledRuntime runtime, string? workingDirectory = null)
     {
         var folder = workingDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        try { Shell.OpenPowerShell(RuntimeTerminal.Script(runtime, folder), RuntimeTerminal.WindowTitle(runtime), Settings.PreferredTerminal); }
+        try { Shell.OpenPowerShell(RuntimeTerminal.Script(runtime, folder), RuntimeTerminal.WindowTitle(runtime)); }
         catch (InvalidOperationException e) { Notify(e.Message, isError: true); }
     }
 
     /// <summary>
-    /// Opens a terminal in a project folder using the PHP and Node.js versions the project asks for
-    /// (<see cref="ProjectVersions"/>), and moves the folder to the front of the recent projects.
+    /// Where a database client is: the path the user chose, the usual install folders (also Scoop's and Laragon's), then
+    /// what Windows' uninstall entries say. Looked up each time, so one installed meanwhile is found.
     /// </summary>
-    public async Task OpenProjectTerminalAsync(string folder)
+    public string? FindDatabaseClient(DatabaseClient client)
     {
-        if (!Directory.Exists(folder))
-        {
-            Notify($"找不到資料夾「{folder}」，已從最近的專案移除。", isError: true);
-            ForgetRecentProject(folder);
-            return;
-        }
-        var installed = Runtimes.ToList();
-        var defaults = Enum.GetValues<RuntimeType>().ToDictionary(r => r, DefaultRuntime);
-        var plan = await Task.Run(() => ProjectVersions.Plan(folder, installed, r => defaults[r]));
-        try { Shell.OpenPowerShell(RuntimeTerminal.ProjectScript(plan, folder), RuntimeTerminal.ProjectWindowTitle(folder), Settings.PreferredTerminal); }
-        catch (InvalidOperationException e) { Notify(e.Message, isError: true); return; }
-        SaveSettings(Settings with { RecentProjectFolders = RecentProjects.Add(Settings.RecentProjectFolders, folder) });
-        // The terminal says the same; a version the project asks for but isn't installed is for KuraTako to install.
-        var message = $"已在 {RecentProjects.Name(folder)} 開啟終端機。\n{string.Join("\n", plan.Select(p => p.Describe()))}";
-        if (plan.Any(p => p.Unmet)) Warn(message); else Notify(message);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] installRoots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Path.Combine(local, "Programs"), local,
+            // Laragon bundles HeidiSQL in bin\heidisql.
+            @"C:\laragon\bin",
+        ];
+        // The uninstall entries only when the usual folders don't have it: reading them all takes a moment.
+        return DatabaseClients.Find(Settings.DatabaseClientPaths.GetValueOrDefault(client.Id),
+                   DatabaseClients.Candidates(client, installRoots.Where(r => r.Length > 0), BinaryScanner.DefaultScoopRoots()))
+               ?? DatabaseClients.Find(null, InstalledPrograms.Locations(client.Executable, client.Name));
     }
 
-    public void ForgetRecentProject(string folder) =>
-        SaveSettings(Settings with { RecentProjectFolders = RecentProjects.Remove(Settings.RecentProjectFolders, folder) });
+    /// <summary>Remembers where the user says a client is, for when KuraTako doesn't find it.</summary>
+    public void SetDatabaseClientPath(DatabaseClient client, string path) =>
+        SaveSettings(Settings with { DatabaseClientPaths = new Dictionary<string, string>(Settings.DatabaseClientPaths, StringComparer.OrdinalIgnoreCase) { [client.Id] = path } });
+
+    /// <summary>Opens <paramref name="vm"/> in a database client, which becomes the one the button offers first.</summary>
+    public void OpenInDatabaseClient(InstanceViewModel vm, DatabaseClient client, string executable)
+    {
+        var command = DatabaseClients.Command(client, executable, vm.Instance);
+        try { Shell.StartDatabaseClient(command); }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            Notify($"無法啟動 {client.Name}（{executable}）：{e.Message}", isError: true);
+            return;
+        }
+        if (!string.Equals(Settings.PreferredDbClient, client.Id, StringComparison.OrdinalIgnoreCase)) SaveSettings(Settings with { PreferredDbClient = client.Id });
+        if (command.PasswordLeftOut) Warn($"已以 {client.Name} 開啟「{vm.Name}」。密碼含有無法經由命令列傳遞的字元（例如空白或引號），請在 {client.Name} 中輸入。");
+    }
 
     /// <summary>Which bundled extensions <paramref name="php"/> loads; null, after a notice, when that can't be read.</summary>
     public async Task<PhpExtensionSettings?> ReadPhpExtensionsAsync(InstalledRuntime php)
@@ -314,6 +327,7 @@ public sealed class AppState : ObservableObject
         {
             Notify($"無法寫入 {settings.ConfigFile}：{e.Message}", isError: true);
         }
+        await RecheckPhpExtensionsAsync();
     }
 
     /// <summary>Removes the package from the user's Scoop (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
@@ -406,6 +420,7 @@ public sealed class AppState : ObservableObject
         IsVcRuntimeMissing = vcMissing;
         Binaries.ReplaceAll(found);
         Runtimes.ReplaceAll(runtimes);
+        PhpMissingExtensions = await Task.Run(() => CheckPhpExtensions(runtimes));
         OnPropertyChanged(nameof(ScoopRoots));
         await RefreshDefaultsAsync();
     }
@@ -440,18 +455,79 @@ public sealed class AppState : ObservableObject
         return StartScoopJob(new InstallJob(package.DisplayName, "安裝"), steps,
             package.Name == "mongosh" ? "MongoDB 實例的「開啟 CLI」現在可以使用了。"
             : package.Runtime is not null ? $"已加入 {package.Product.DisplayName} 的版本清單，可以用這個版本開啟終端機或設為預設了。"
-            : $"已加入 {package.Product.DisplayName} 的版本清單，可以建立實例了。", package.Runtime);
+            : $"已加入 {package.Product.DisplayName} 的版本清單，可以建立實例了。", package.Runtime,
+            package.Runtime == RuntimeType.Php ? job => EnableExtensionsForScoopPhp(root, package.Name, job) : null,
+            package.Engine is not null || package.Runtime is not null ? () => ListsScoopApp(root, package.Name) : null);
+    }
+
+    /// <summary>
+    /// Scoop's PHP comes with php.ini-production as its php.ini, which enables no extension, so Composer and Laravel stop
+    /// at once. A fresh install gets <see cref="PhpExtensions.Recommended"/>, as a download from the official site does.
+    /// Runs on the thread pool.
+    /// </summary>
+    private string? EnableExtensionsForScoopPhp(string scoopRoot, string package, InstallJob job)
+    {
+        try
+        {
+            var enabled = PhpExtensions.EnableRecommendedForNewInstall(Path.Combine(scoopRoot, "apps", package, "current"));
+            if (enabled.Count == 0) return null;
+            OnUi(() => job.Append($"{ScoopCli.StepPrefix}啟用擴充：{string.Join("、", enabled)}"));
+            return "已加入 PHP 的版本清單，並啟用了連線資料庫、Composer 與 Laravel 需要的擴充，可在「PHP 擴充」變更。";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            OnUi(() => job.Append($"{ScoopCli.StepPrefix}無法啟用擴充：{e.Message}"));
+            return "已加入 PHP 的版本清單，但無法啟用擴充，請在「PHP 擴充」勾選。";
+        }
+    }
+
+    /// <summary>PHP versions without what Composer and Laravel need (<see cref="PhpExtensions.MissingEssentials"/>), by folder.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> PhpMissingExtensions { get; private set => Set(ref field, value); } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    private static Dictionary<string, IReadOnlyList<string>> CheckPhpExtensions(IEnumerable<InstalledRuntime> runtimes)
+    {
+        var missing = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var php in runtimes.Where(r => r.Runtime == RuntimeType.Php))
+        {
+            try { if (PhpExtensions.MissingEssentials(PhpExtensions.Read(php.RootDirectory)) is { Count: > 0 } names) missing[php.RootDirectory] = names; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        }
+        return missing;
+    }
+
+    private async Task RecheckPhpExtensionsAsync()
+    {
+        var runtimes = Runtimes.ToList();
+        PhpMissingExtensions = await Task.Run(() => CheckPhpExtensions(runtimes));
+    }
+
+    /// <summary>Adds <see cref="PhpExtensions.Recommended"/> to what <paramref name="php"/> loads, keeping what was chosen.</summary>
+    public async Task EnableRecommendedPhpExtensionsAsync(InstalledRuntime php)
+    {
+        try
+        {
+            var enabled = await Task.Run(() => PhpExtensions.EnableRecommended(PhpExtensions.Read(php.RootDirectory)));
+            Notify(enabled.Count == 0 ? $"{php.DisplayName} 已啟用建議的擴充。" : $"已為 {php.DisplayName} 啟用 {string.Join("、", enabled)}，之後執行的 php 指令就會套用。");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Notify($"無法變更 {php.DisplayName} 的擴充：{e.Message}", isError: true);
+        }
+        await RecheckPhpExtensionsAsync();
     }
 
     public Task CancelJobAsync() { Job?.Cancel(); return _jobTask; }
 
     /// <param name="runtime">The PHP or Node.js the job installs or removes. Scoop then puts its own folders first on the
     /// user PATH (and, for PHP, its own PHP_INI_SCAN_DIR), so a default version KuraTako manages is put back afterwards.</param>
-    private Task StartScoopJob(InstallJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded, RuntimeType? runtime = null)
+    /// <param name="afterSteps">Runs once every step succeeded; what it returns, when anything, replaces <paramref name="succeeded"/>.</param>
+    private Task StartScoopJob(InstallJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded, RuntimeType? runtime = null,
+        Func<InstallJob, string?>? afterSteps = null, Func<bool>? listed = null)
     {
         if (!TryStartJob(job)) return _jobTask;
         if (!Settings.AutoScanScoop) SaveSettings(Settings with { AutoScanScoop = true });
-        return _jobTask = RunScoopJobAsync(job, steps, succeeded, runtime);
+        return _jobTask = RunScoopJobAsync(job, steps, succeeded, runtime, afterSteps, listed);
     }
 
     private bool TryStartJob(InstallJob job)
@@ -517,7 +593,8 @@ public sealed class AppState : ObservableObject
         finally
         {
             OnPropertyChanged(nameof(IsJobRunning));
-            await RescanBinariesAsync();
+            var target = Paths.ManagedRuntimeDirectory(release.Runtime, release.FolderName);
+            await RescanAfterJobAsync(job, () => Runtimes.Any(r => string.Equals(r.RootDirectory, target, StringComparison.OrdinalIgnoreCase)));
             JobFinished?.Invoke(job);
         }
     }
@@ -528,11 +605,13 @@ public sealed class AppState : ObservableObject
         RuntimeDownloadStage.Downloading when p.Total is { } total and > 0 => $"已下載 {Megabytes(p.Received)} / {Megabytes(total)}（{p.Received * 100 / total}%）",
         RuntimeDownloadStage.Downloading => $"已下載 {Megabytes(p.Received)}",
         RuntimeDownloadStage.Verifying => "確認 SHA-256…",
-        _ => "解壓縮…",
+        RuntimeDownloadStage.Extracting when p.Total is { } total and > 0 => $"解壓縮 {Megabytes(p.Received)} / {Megabytes(total)}（{p.Received * 100 / total}%）",
+        RuntimeDownloadStage.Extracting => "解壓縮…",
+        _ => "設定並移到版本資料夾…防毒軟體掃描新檔案時會稍久",
     };
 
     private static double? Percent(RuntimeDownloadProgress p) =>
-        p.Stage == RuntimeDownloadStage.Downloading && p.Total is { } total and > 0 ? p.Received * 100.0 / total : null;
+        p.Stage is RuntimeDownloadStage.Downloading or RuntimeDownloadStage.Extracting && p.Total is { } total and > 0 ? p.Received * 100.0 / total : null;
 
     private static string Megabytes(long bytes) => $"{bytes / 1024.0 / 1024.0:0.0} MB";
 
@@ -544,7 +623,8 @@ public sealed class AppState : ObservableObject
         return http;
     }
 
-    private async Task RunScoopJobAsync(InstallJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded, RuntimeType? runtime)
+    private async Task RunScoopJobAsync(InstallJob job, IReadOnlyList<(CommandSpec Command, Func<bool> Done)> steps, string succeeded, RuntimeType? runtime,
+        Func<InstallJob, string?>? afterSteps, Func<bool>? listed)
     {
         try
         {
@@ -561,6 +641,7 @@ public sealed class AppState : ObservableObject
                     await Task.Delay(delay, job.CancellationToken);
                 }
             }
+            if (afterSteps is not null && await Task.Run(() => afterSteps(job)) is { } message) succeeded = message;
             job.Finish(InstallJobState.Succeeded, succeeded);
         }
         catch (OperationCanceledException) { job.Finish(InstallJobState.Canceled, $"已取消{job.Verb}。下次{job.Verb}時，Scoop 會自動處理未完成的部分。"); }
@@ -571,10 +652,39 @@ public sealed class AppState : ObservableObject
             OnPropertyChanged(nameof(IsScoopInstalled));
             // Even after a failure or a cancel: Scoop may have changed the variables before it stopped.
             if (runtime is { } changed) await RepairDefaultAfterScoopAsync(changed);
-            await RescanBinariesAsync();
+            await RescanAfterJobAsync(job, listed);
             foreach (var vm in Instances) vm.RefreshCli();
             JobFinished?.Invoke(job);
         }
+    }
+
+    private static readonly TimeSpan[] RescanDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+
+    /// <summary>
+    /// Lists the versions again once a job ends. Right after an install the new version can still be missing, while
+    /// antivirus software scans the new files and holds them; so after a success that <paramref name="listed"/> doesn't
+    /// see yet, it scans again a few times rather than leave the user to restart KuraTako.
+    /// </summary>
+    private async Task RescanAfterJobAsync(InstallJob job, Func<bool>? listed)
+    {
+        await RescanBinariesAsync();
+        if (job.State != InstallJobState.Succeeded || listed is null) return;
+        foreach (var delay in RescanDelays)
+        {
+            if (listed()) return;
+            job.Append($"{ScoopCli.StepPrefix}版本清單中還沒有 {job.Subject}，通常是防毒軟體還在掃描新檔案。{delay.TotalSeconds:0} 秒後重新掃描…");
+            await Task.Delay(delay);
+            await RescanBinariesAsync();
+        }
+        if (!listed()) Warn($"已{job.Verb} {job.Subject}，但版本清單中還沒有它。防毒軟體掃描完新檔案後，請按「重新掃描」。");
+    }
+
+    /// <summary>Whether the versions listed include one from <paramref name="app"/> in the Scoop at <paramref name="scoopRoot"/>.</summary>
+    private bool ListsScoopApp(string scoopRoot, string app)
+    {
+        var folder = Path.Combine(scoopRoot, "apps", app) + Path.DirectorySeparatorChar;
+        return Binaries.Any(b => b.RootDirectory.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) ||
+               Runtimes.Any(r => r.RootDirectory.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Rereads which PHP and Node.js new terminals use: other programs (Scoop, installers) change PATH too.</summary>
