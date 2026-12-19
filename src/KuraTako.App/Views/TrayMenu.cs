@@ -35,6 +35,11 @@ internal static class TrayMenu
         }
         if (state.Instances.Count > 0) items.Add(TrayMenuItem.Separator);
 
+        // Like Laragon's menu: which PHP / Node.js new terminals use, and switching it.
+        var runtimes = Enum.GetValues<RuntimeType>().Where(r => state.Runtimes.Any(x => x.Runtime == r)).ToList();
+        foreach (var runtime in runtimes) items.Add(RuntimeMenu(state, window, runtime));
+        if (runtimes.Count > 0) items.Add(TrayMenuItem.Separator);
+
         items.AddRange(
         [
             new("全部啟動", () => _ = state.StartAllAsync(), Enabled: state.Instances.Any(i => i.CanStart)),
@@ -49,5 +54,23 @@ internal static class TrayMenu
             items.Add(new("結束 KuraTako（資料庫繼續執行）", () => _ = window.ExitAsync(stopDatabases: false)));
         items.Add(new("關店（停止所有資料庫並結束）", () => _ = window.ExitAsync(stopDatabases: true)));
         return items;
+    }
+
+    private static TrayMenuItem RuntimeMenu(AppState state, MainWindow window, RuntimeType runtime)
+    {
+        var status = state.DefaultStatus(runtime);
+        var current = state.DefaultRuntime(runtime);
+        var managed = status is { IsManaged: true };
+        var label = managed ? current?.Version ?? "預設版本已不存在" : "未設定預設版本";
+        void OpenVersions() { window.ShowAndActivate(); window.ShowRuntimeVersions(); }
+
+        // The first default changes the user's PATH, which the Version Center explains before doing it.
+        List<TrayMenuItem> children = [.. state.Runtimes.Where(r => r.Runtime == runtime).Select(r => new TrayMenuItem(
+            r.PackageName is { } package ? $"{r.Version}\t{package}" : r.Version,
+            managed ? () => _ = state.SetDefaultRuntimeAsync(r) : OpenVersions,
+            Enabled: !state.IsChangingDefault, Checked: r == current))];
+        children.Add(TrayMenuItem.Separator);
+        children.Add(new(managed ? "在版本中心管理…" : "在版本中心設定預設版本…", OpenVersions));
+        return new TrayMenuItem($"{runtime.DisplayName()}：{label}", Children: children);
     }
 }

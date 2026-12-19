@@ -5,6 +5,7 @@ using KuraTako.App.Platform;
 using KuraTako.App.ViewModels;
 using KuraTako.Core.Binaries;
 using KuraTako.Core.Models;
+using KuraTako.Core.Runtimes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -33,6 +34,8 @@ public sealed partial class VersionCenterView : UserControl
             _state.Binaries.CollectionChanged += OnBinariesChanged;
             _state.Runtimes.CollectionChanged += OnBinariesChanged;
             AttachJob();
+            // PATH may have changed while the page was not shown (Scoop in a terminal, an installer).
+            _ = _state.RefreshDefaultsAsync();
         };
         Unloaded += (_, _) =>
         {
@@ -50,7 +53,8 @@ public sealed partial class VersionCenterView : UserControl
 
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)) Render();
+        if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)
+            or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault)) Render();
         if (e.PropertyName == nameof(AppState.ScoopJob)) AttachJob();
     }
 
@@ -110,10 +114,103 @@ public sealed partial class VersionCenterView : UserControl
         var runtimes = _state.Runtimes.Where(r => r.Runtime == runtime).ToList();
         var stack = Ui.Stack(spacing: 10, children: [CardHeader(AppBrushes.Accent(runtime), runtime.DisplayName(), runtimes.Count)]);
         if (runtime == RuntimeType.Php && _state.IsVcRuntimeMissing) stack.Children.Add(VcRuntimeInfo());
+        if (_state.DefaultStatus(runtime) is { } status) foreach (var element in DefaultStatusElements(status)) stack.Children.Add(element);
 
         foreach (var r in runtimes) stack.Children.Add(BuildRuntimeRow(r));
         if (PackagesExpander(ScoopCatalog.For(runtime).ToList(), runtimes.Count > 0) is { } expander) stack.Children.Add(expander);
         return Ui.Card(stack);
+    }
+
+    /// <summary>What new terminals use, and what keeps them from using the default.</summary>
+    private IEnumerable<UIElement> DefaultStatusElements(RuntimeDefaultStatus status)
+    {
+        var runtime = status.Runtime;
+        var name = runtime.DisplayName();
+        string Describe(PathCommand command) => RuntimeDefaults.Find(_state.Runtimes, command.Program) is { } r ? $"{r.DisplayName}（{command.Program}）" : command.Program;
+        TextBlock Line(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Opacity = 0.75 };
+
+        if (!status.IsManaged)
+        {
+            yield return Line(status.Effective is { } effective
+                ? $"新開的終端機使用 {Describe(effective)}。把一個版本「設為預設」後，就能在這裡切換新開的終端機使用的版本。"
+                : $"新開的終端機找不到 {runtime.Metadata().Executable}。把一個版本「設為預設」，新開的終端機就會使用它。");
+        }
+        else if (status.TargetMissing)
+        {
+            yield return WarningBar("預設版本已不存在",
+                $"預設的 {name} 指向的資料夾已不存在（{status.Target ?? "未知"}），可能已在 KuraTako 以外移除。請把其他版本設為預設，或取消預設。",
+                "取消預設", () => ConfirmClearDefaultAsync(runtime));
+        }
+        else
+        {
+            var current = _state.DefaultRuntime(runtime)?.DisplayName ?? status.Target;
+            var clear = new HyperlinkButton { Content = "取消預設", IsEnabled = !_state.IsChangingDefault, Padding = new Thickness(4, 0, 4, 0) };
+            clear.Click += async (_, _) => await ConfirmClearDefaultAsync(runtime);
+            yield return Ui.TwoCol(Line($"預設版本：{current}。切換版本後，已開啟的終端機也會立即使用新的版本。"), clear,
+                new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8);
+        }
+
+        if (status.IsManaged && status.MachineAhead.ToList() is { Count: > 0 } machine)
+        {
+            yield return WarningBar($"系統 PATH 中的 {name} 優先",
+                $"新開的終端機會使用 {Describe(machine[0])}，而不是預設版本。系統 PATH 要有系統管理員權限才能修改，KuraTako 不會變更它。" +
+                $"請從系統環境變數的 Path 移除下列資料夾，或關閉加入它們的程式（例如 Laragon）的「加入 PATH」設定：" +
+                string.Concat(machine.Select(c => $"\n•  {c.Directory}")), null, null);
+        }
+        if (status.NeedsRepair)
+        {
+            List<string> changes = [.. status.Ahead.Where(a => a.Scope == PathScope.User).Select(a => $"使用者 PATH 中的 {a.Directory} 排到了 KuraTako 的資料夾前面")];
+            if (status.ChangedIniScanDirectory is { } ini) changes.Add(ini.Length == 0 ? "PHP_INI_SCAN_DIR 被刪除了" : $"PHP_INI_SCAN_DIR 被改成 {ini}");
+            yield return WarningBar("其他程式變更了環境變數",
+                $"{string.Join("；", changes)}。通常是在 KuraTako 以外用 Scoop 安裝、更新或移除了 {name}。",
+                "恢復", () => _state.RepairDefaultRuntimeAsync(runtime));
+        }
+        if (status.Phprc is { } phprc)
+        {
+            yield return new InfoBar
+            {
+                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Informational, Title = "已設定 PHPRC",
+                Message = $"PHPRC={phprc}：每個 PHP 都會先讀那裡的 php.ini，而不是各版本自己的設定。KuraTako 的「開啟終端機」會略過它。",
+            };
+        }
+    }
+
+    private InfoBar WarningBar(string title, string message, string? action, Func<Task>? onAction)
+    {
+        var bar = new InfoBar { IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, Title = title, Message = message };
+        if (action is not null && onAction is not null)
+        {
+            var button = new Button { Content = action, IsEnabled = !_state.IsChangingDefault };
+            button.Click += async (_, _) => await onAction();
+            bar.ActionButton = button;
+        }
+        return bar;
+    }
+
+    private async Task SetDefaultAsync(InstalledRuntime runtime)
+    {
+        // The first time changes the user's PATH, which needs saying; switching later only re-points a folder.
+        if (_state.DefaultStatus(runtime.Runtime) is not { IsManaged: true } &&
+            !await RuntimeDefaultDialog.ShowAsync(XamlRoot, runtime, _state.RuntimeDefaults.PathEntries(runtime.Runtime)))
+            return;
+        await _state.SetDefaultRuntimeAsync(runtime);
+    }
+
+    private async Task ConfirmClearDefaultAsync(RuntimeType runtime)
+    {
+        var entries = _state.RuntimeDefaults.PathEntries(runtime);
+        var answer = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = $"取消預設的 {runtime.DisplayName()}？", PrimaryButtonText = "取消預設", CloseButtonText = "保留", DefaultButton = ContentDialogButton.Close,
+            Content = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Text = $"KuraTako 會從目前使用者的 PATH 移除：\n{string.Join("\n", entries)}\n\n" +
+                       (runtime == RuntimeType.Php ? "PHP_INI_SCAN_DIR 會改回 Scoop 的 PHP 使用的設定資料夾，沒有的話就刪除。\n\n" : string.Empty) +
+                       $"之後新開的終端機會使用 PATH 中的其他 {runtime.DisplayName()}（如果有）。各個版本的檔案都不會刪除。",
+            },
+        });
+        if (answer == ContentDialogResult.Primary) await _state.ClearDefaultRuntimeAsync(runtime);
     }
 
     private static StackPanel CardHeader(Brush accent, string title, int versions) => Ui.Stack(Orientation.Horizontal, 10, children: [
@@ -217,6 +314,8 @@ public sealed partial class VersionCenterView : UserControl
             new TextBlock { Text = runtime.Version, Style = Ui.Resource<Style>("BodyStrongTextBlockStyle") },
             Ui.Badge(runtime.PackageName is { } pkg ? $"Scoop · {pkg}" : runtime.Source.BadgeTitle()),
         ]);
+        var isDefault = _state.DefaultRuntime(runtime.Runtime) == runtime;
+        if (isDefault) title.Children.Insert(1, Ui.Badge("預設", "SystemFillColorSuccessBackgroundBrush"));
         if (runtime.Build is { } build) title.Children.Add(Ui.Badge(build));
         // Only when it differs from Windows itself: an x86 build, or x64 emulated on ARM64.
         if (runtime.Architecture is { } arch && arch != RuntimeInformation.OSArchitecture) title.Children.Add(Ui.Badge(arch.ToString().ToLowerInvariant()));
@@ -237,7 +336,16 @@ public sealed partial class VersionCenterView : UserControl
         AutomationProperties.SetName(terminal, $"以 {runtime.DisplayName} 開啟終端機");
         terminal.Click += (_, _) => _state.OpenRuntimeTerminal(runtime);
 
-        var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, terminal, Ui.IconButton("\uE838", "開啟資料夾", (_, _) => Shell.OpenFolder(runtime.RootDirectory)));
+        var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, terminal);
+        if (!isDefault)
+        {
+            var makeDefault = new Button { Content = "設為預設", IsEnabled = !_state.IsChangingDefault };
+            ToolTipService.SetToolTip(makeDefault, $"讓新開的終端機使用 {runtime.DisplayName}");
+            AutomationProperties.SetName(makeDefault, $"把 {runtime.DisplayName} 設為預設");
+            makeDefault.Click += async (_, _) => await SetDefaultAsync(runtime);
+            actions.Children.Add(makeDefault);
+        }
+        actions.Children.Add(Ui.IconButton("\uE838", "開啟資料夾", (_, _) => Shell.OpenFolder(runtime.RootDirectory)));
         if (_state.RemovalFor(runtime) is { } removal)
             actions.Children.Add(RemoveButton(removal, runtime.DisplayName, () => _state.RemoveRuntimeAsync(runtime), runtime: true));
         return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
@@ -279,6 +387,19 @@ public sealed partial class VersionCenterView : UserControl
                     Text = $"下列實例仍在使用{(removal.Kind == BinaryRemovalKind.ScoopUninstall ? $" Scoop 套件「{removal.Package}」" : "這個版本")}：\n" +
                            string.Concat(users.Select(u => $"\n•  {u.Name}（{u.Subtitle}）")) +
                            "\n\n請先刪除這些實例，再移除這個版本。",
+                },
+            });
+            return;
+        }
+        if (_state.DefaultUsing(removal) is { } inUse)
+        {
+            await Dialogs.ShowAsync(new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = $"無法移除 {label}", CloseButtonText = "確定", DefaultButton = ContentDialogButton.Close,
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = $"這是目前預設的 {inUse.DisplayName()} 版本，移除後新開的終端機會找不到它。請先把其他版本設為預設，或取消預設，再移除這個版本。",
                 },
             });
             return;
