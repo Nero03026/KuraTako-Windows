@@ -158,6 +158,7 @@ public sealed partial class MainWindow : Window
     public async Task InstallWithScoopAsync(ScoopPackage? package)
     {
         if (_state.IsScoopBusy) { ShowVersionCenter(); return; }
+        if (package?.Runtime is { } runtime && !await RuntimeInstallDialog.ShowAsync(Content.XamlRoot, package, runtime)) return;
         if (!_state.IsScoopInstalled && !(await ScoopSetupDialog.ShowAsync(Content.XamlRoot, _state.ScoopInstallRoot, package, atStartup: false)).Install) return;
         ShowVersionCenter();
         await (package is null ? _state.InstallScoopAsync() : _state.InstallScoopPackageAsync(package));

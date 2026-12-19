@@ -59,7 +59,10 @@ public class BinaryScannerTests
     {
         // Every catalog package except client tools must be picked up by the scanner after installing it.
         foreach (var package in ScoopCatalog.All.Where(p => p.Name != "mongosh"))
+        {
             Assert.Equal(package.Engine, DatabaseEngineTypeExtensions.MatchScoopApp(package.Name));
+            Assert.Equal(package.Runtime, RuntimeTypeExtensions.MatchScoopApp(package.Name));
+        }
         Assert.All(ScoopCatalog.All, p => Assert.Contains($"scoop install ", p.InstallCommand));
         Assert.Equal("scoop bucket add versions; scoop install versions/mysql57", ScoopCatalog.All.Single(p => p.Name == "mysql57").InstallCommand);
     }

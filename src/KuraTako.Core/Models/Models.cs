@@ -55,6 +55,70 @@ public static class DatabaseEngineTypeExtensions
     }
 }
 
+/// <summary>
+/// A language runtime KuraTako manages versions of. Unlike a <see cref="DatabaseEngineType"/> it has no instances:
+/// no port, data directory or process to start and stop.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<RuntimeType>))]
+public enum RuntimeType
+{
+    [JsonStringEnumMemberName("php")] Php,
+    [JsonStringEnumMemberName("node")] Node,
+}
+
+/// <param name="Executable">Relative to the version's root folder, the same in Scoop, the official ZIP and Laragon.</param>
+/// <param name="ScoopApp">Base name of the Scoop packages (<c>php84</c>, <c>nodejs-lts</c>).</param>
+/// <param name="ScoopTag">Variant suffix the packages may carry after the version digits (<c>php86-nts</c>, <c>nodejs-lts</c>).</param>
+public sealed record RuntimeMetadata(string Id, string DisplayName, string AccentColorHex, string Executable, string ScoopApp, string ScoopTag);
+
+public static class RuntimeTypeExtensions
+{
+    private static readonly RuntimeMetadata[] All =
+    [
+        new("php", "PHP", "#777BB4", "php.exe", "php", "-nts"),
+        new("node", "Node.js", "#5FA04E", "node.exe", "nodejs", "-lts"),
+    ];
+
+    public static RuntimeMetadata Metadata(this RuntimeType runtime) =>
+        (uint)runtime < (uint)All.Length ? All[(int)runtime] : throw new ArgumentOutOfRangeException(nameof(runtime), runtime, null);
+
+    public static string DisplayName(this RuntimeType runtime) => runtime.Metadata().DisplayName;
+
+    /// <summary>
+    /// The runtime a Scoop package installs: the base name, optionally followed by version digits and then the
+    /// runtime's variant tag (<c>php</c>, <c>php84</c>, <c>php-nts</c>, <c>php86-nts</c>; <c>nodejs22</c>, <c>nodejs-lts</c>).
+    /// Extensions and tools sharing the prefix (<c>php84-xdebug</c>, <c>phpstorm</c>, <c>nodejs-nightly</c>) are not runtimes.
+    /// </summary>
+    public static RuntimeType? MatchScoopApp(string? appName)
+    {
+        if (string.IsNullOrEmpty(appName)) return null;
+        var span = appName.AsSpan();
+        for (var i = 0; i < All.Length; i++)
+        {
+            var meta = All[i];
+            if (!span.StartsWith(meta.ScoopApp, StringComparison.OrdinalIgnoreCase)) continue;
+            var suffix = span[meta.ScoopApp.Length..];
+            if (suffix.EndsWith(meta.ScoopTag, StringComparison.OrdinalIgnoreCase)) suffix = suffix[..^meta.ScoopTag.Length];
+            if (!suffix.ContainsAnyExceptInRange('0', '9')) return (RuntimeType)i;
+        }
+        return null;
+    }
+}
+
+/// <summary>What a Scoop package of the catalog installs: a database engine or a runtime.</summary>
+public readonly record struct Product
+{
+    private Product(DatabaseEngineType? engine, RuntimeType? runtime) { Engine = engine; Runtime = runtime; }
+
+    public DatabaseEngineType? Engine { get; }
+    public RuntimeType? Runtime { get; }
+    public string DisplayName => Runtime?.DisplayName() ?? Engine?.DisplayName() ?? string.Empty;
+
+    public static implicit operator Product(DatabaseEngineType engine) => new(engine, null);
+    public static implicit operator Product(RuntimeType runtime) => new(null, runtime);
+    public override string ToString() => DisplayName;
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter<BinarySource>))]
 public enum BinarySource
 {
@@ -84,6 +148,23 @@ public sealed record InstalledBinary
     public string? ClientBinaryPath { get; init; }
     public string? PackageName { get; init; }
     public SemanticVersion SemanticVersion => new(Version);
+}
+
+/// <summary>A version of PHP or Node.js found on this computer.</summary>
+public sealed record InstalledRuntime
+{
+    public required RuntimeType Runtime { get; init; }
+    public required string Version { get; init; }
+    public required BinarySource Source { get; init; }
+    public required string RootDirectory { get; init; }
+    public required string ExecutablePath { get; init; }
+    public string? PackageName { get; init; }
+    /// <summary>PHP only: <c>TS</c> (thread safe) or <c>NTS</c>, from the DLL the build ships (<c>php8ts.dll</c> or <c>php8.dll</c>).</summary>
+    public string? Build { get; init; }
+    /// <summary>From the executable's PE header; null when it can't be read.</summary>
+    public System.Runtime.InteropServices.Architecture? Architecture { get; init; }
+    public SemanticVersion SemanticVersion => new(Version);
+    public string DisplayName => $"{Runtime.DisplayName()} {Version}";
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<QuitBehavior>))]

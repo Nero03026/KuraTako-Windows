@@ -1,4 +1,5 @@
 using KuraTako.Core.Binaries;
+using KuraTako.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -86,6 +87,44 @@ internal static class Ui
             if (FindDescendant<T>(child) is { } nested) return nested;
         }
         return null;
+    }
+}
+
+/// <summary>
+/// Before Scoop installs PHP or Node.js: unlike the database packages, their manifests change the user's
+/// environment (shims, PATH, PHP_INI_SCAN_DIR), which the person should know about first.
+/// </summary>
+public static class RuntimeInstallDialog
+{
+    public static async Task<bool> ShowAsync(XamlRoot xamlRoot, ScoopPackage package, RuntimeType runtime)
+    {
+        var caption = Ui.Resource<Style>("CaptionTextBlockStyle");
+        Grid Bullet(string label, string value) => Ui.TwoCol(
+            new TextBlock { Text = label, Style = caption, Opacity = 0.65, TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = value, Style = caption, TextWrapping = TextWrapping.Wrap },
+            new GridLength(112), new GridLength(1, GridUnitType.Star));
+
+        var details = runtime == RuntimeType.Php
+            ? Ui.Stack(spacing: 8, children: [
+                Bullet("php 指令", "加入 Scoop 的 shims：新開的終端機輸入 php，會用到最後以 Scoop 安裝的 PHP。系統 PATH 中的 PHP（例如 Laragon 加入的）仍然優先。"),
+                Bullet("PHP_INI_SCAN_DIR", "設為這個版本的設定資料夾。其他 PHP（例如 Laragon 的）也會讀到其中的 php.ini。"),
+            ])
+            : Ui.Stack(spacing: 8, children: [
+                Bullet("PATH", "把這個版本加到目前使用者 PATH 的最前面：新開的終端機輸入 node，會用到它。系統 PATH 中的 Node.js（例如官方安裝程式裝的）仍然優先。"),
+            ]);
+
+        var content = Ui.Stack(spacing: 16, children: [
+            new TextBlock { Text = $"Scoop 安裝 {runtime.DisplayName()} 時，會變更目前使用者的環境設定：", TextWrapping = TextWrapping.Wrap },
+            Ui.Card(details, "CardBackgroundFillColorSecondaryBrush", new Thickness(14, 12, 14, 12), radius: 6),
+            new TextBlock { Text = "從 KuraTako「開啟終端機」時，一律使用你選的版本，不受這些設定影響。", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 },
+        ]);
+
+        var result = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = xamlRoot, Content = content, Title = $"安裝 {package.DisplayName}？",
+            PrimaryButtonText = "安裝", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
+        });
+        return result == ContentDialogResult.Primary;
     }
 }
 

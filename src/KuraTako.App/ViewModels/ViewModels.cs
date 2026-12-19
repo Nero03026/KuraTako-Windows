@@ -58,6 +58,7 @@ public static class AppBrushes
     }
 
     public static SolidColorBrush Accent(DatabaseEngineType engine) => FromHex(engine.Metadata().AccentColorHex);
+    public static SolidColorBrush Accent(RuntimeType runtime) => FromHex(runtime.Metadata().AccentColorHex);
     public static SolidColorBrush Status(InstanceStatus status) => FromHex(status switch
     {
         InstanceStatus.Running => "#34C759",

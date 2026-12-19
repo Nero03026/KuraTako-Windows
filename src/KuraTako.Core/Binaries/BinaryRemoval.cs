@@ -23,23 +23,30 @@ public sealed record BinaryRemoval(BinaryRemovalKind Kind, string Directory, str
     /// How <paramref name="binary"/> can be removed, or null when KuraTako may not do it: a package of the global Scoop
     /// needs administrator rights, and a download must lie inside KuraTako's own bin folder.
     /// </summary>
-    public static BinaryRemoval? For(InstalledBinary binary, string userScoopRoot, StoragePaths paths)
+    public static BinaryRemoval? For(InstalledBinary binary, string userScoopRoot, StoragePaths paths) =>
+        For(binary.Source, binary.PackageName, binary.RootDirectory, userScoopRoot, paths);
+
+    /// <inheritdoc cref="For(InstalledBinary, string, StoragePaths)"/>
+    public static BinaryRemoval? For(InstalledRuntime runtime, string userScoopRoot, StoragePaths paths) =>
+        For(runtime.Source, runtime.PackageName, runtime.RootDirectory, userScoopRoot, paths);
+
+    private static BinaryRemoval? For(BinarySource source, string? packageName, string rootDirectory, string userScoopRoot, StoragePaths paths)
     {
-        switch (binary.Source)
+        switch (source)
         {
             case BinarySource.Scoop:
                 // The scanner reports <root>\apps\<package>\<version> (the target of "current").
-                if (binary.PackageName is not { } package || !ScoopCli.IsPackageName(package)) return null;
+                if (packageName is not { } package || !ScoopCli.IsPackageName(package)) return null;
                 var packageDir = Path.Combine(userScoopRoot, "apps", package);
-                return PathSafety.IsWithin(binary.RootDirectory, packageDir) && !PathSafety.IsWithin(packageDir, binary.RootDirectory)
+                return PathSafety.IsWithin(rootDirectory, packageDir) && !PathSafety.IsWithin(packageDir, rootDirectory)
                     ? new BinaryRemoval(BinaryRemovalKind.ScoopUninstall, packageDir, userScoopRoot, package)
                     : null;
             case BinarySource.ManagedDownload:
-                return PathSafety.IsWithin(binary.RootDirectory, paths.BinDirectory) && !PathSafety.IsWithin(paths.BinDirectory, binary.RootDirectory)
-                    ? new BinaryRemoval(BinaryRemovalKind.DeleteFolder, binary.RootDirectory)
+                return PathSafety.IsWithin(rootDirectory, paths.BinDirectory) && !PathSafety.IsWithin(paths.BinDirectory, rootDirectory)
+                    ? new BinaryRemoval(BinaryRemovalKind.DeleteFolder, rootDirectory)
                     : null;
             case BinarySource.Custom:
-                return new BinaryRemoval(BinaryRemovalKind.ForgetFolder, binary.RootDirectory);
+                return new BinaryRemoval(BinaryRemovalKind.ForgetFolder, rootDirectory);
             default:
                 return null;
         }
