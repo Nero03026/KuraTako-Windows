@@ -58,7 +58,7 @@ public sealed partial class MainWindow : Window
             ShowBanner("", msg, kind);
             if (kind == NoticeKind.Error && !AppWindow.IsVisible) Tray?.ShowNotification("發生錯誤", msg);
         };
-        _state.ScoopJobFinished += OnScoopJobFinished;
+        _state.JobFinished += OnJobFinished;
         AppWindow.Closing += OnClosing;
         Nav.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => UpdatePaneFooter());
 
@@ -166,7 +166,7 @@ public sealed partial class MainWindow : Window
 
     public async Task InstallWithScoopAsync(ScoopPackage? package)
     {
-        if (_state.IsScoopBusy) { ShowVersionCenter(); return; }
+        if (_state.IsJobRunning) { ShowVersionCenter(); return; }
         if (package?.Runtime is { } runtime && !await RuntimeInstallDialog.ShowAsync(Content.XamlRoot, package, runtime, _state.DefaultStatus(runtime)?.IsManaged == true)) return;
         if (!_state.IsScoopInstalled && !(await ScoopSetupDialog.ShowAsync(Content.XamlRoot, _state.ScoopInstallRoot, package, atStartup: false)).Install) return;
         ShowVersionCenter();
@@ -176,7 +176,7 @@ public sealed partial class MainWindow : Window
     public async Task OfferScoopSetupAsync()
     {
         var s = _state.Settings;
-        if (!s.PromptInstallScoop || !s.AutoScanScoop || _state.IsScoopInstalled || _state.IsScoopBusy) return;
+        if (!s.PromptInstallScoop || !s.AutoScanScoop || _state.IsScoopInstalled || _state.IsJobRunning) return;
         var answer = await ScoopSetupDialog.ShowAsync(Content.XamlRoot, _state.ScoopInstallRoot, package: null, atStartup: true);
         if (answer.DontAskAgain) _state.SaveSettings(_state.Settings with { PromptInstallScoop = false });
         if (!answer.Install) return;
@@ -184,12 +184,12 @@ public sealed partial class MainWindow : Window
         await _state.InstallScoopAsync();
     }
 
-    private void OnScoopJobFinished(ScoopJob job)
+    private void OnJobFinished(InstallJob job)
     {
-        if (job.State == ScoopJobState.Canceled) return;
+        if (job.State == InstallJobState.Canceled) return;
         if (!AppWindow.IsVisible) Tray?.ShowNotification(job.Title, job.Status);
         if (ContentHost.Content is VersionCenterView) return;
-        var failed = job.State == ScoopJobState.Failed;
+        var failed = job.State == InstallJobState.Failed;
         ShowBanner(job.Title, job.Status, failed ? NoticeKind.Error : NoticeKind.Success);
         if (failed) { var b = new Button { Content = $"查看{job.Verb}過程" }; b.Click += (_, _) => ShowVersionCenter(); Banner.ActionButton = b; }
     }
@@ -230,7 +230,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Ends KuraTako: cancels a Scoop run, stops every database first when <paramref name="stopDatabases"/> (關店 always
+    /// Ends KuraTako: cancels a Scoop run or a download, stops every database first when <paramref name="stopDatabases"/> (關店 always
     /// does), then closes. The window comes back to show the progress, since this can take a few seconds per database.
     /// </summary>
     public async Task ExitAsync(bool stopDatabases)
@@ -238,12 +238,12 @@ public sealed partial class MainWindow : Window
         if (_exiting) return;
         _exiting = true;
         var stopDbs = stopDatabases && _state.AnyActive;
-        if (stopDbs || _state.IsScoopBusy)
+        if (stopDbs || _state.IsJobRunning)
         {
             ShowAndActivate();
-            ClosingText.Text = _state.IsScoopBusy ? $"正在中止{_state.ScoopJob?.Verb}…" : "正在停止所有資料庫…";
+            ClosingText.Text = _state.IsJobRunning ? $"正在中止{_state.Job?.Verb}…" : "正在停止所有資料庫…";
             ClosingOverlay.Visibility = Visibility.Visible;
-            await _state.CancelScoopJobAsync();
+            await _state.CancelJobAsync();
             if (stopDbs) { ClosingText.Text = "正在停止所有資料庫…"; await _state.StopAllAsync(); }
         }
         _closeConfirmed = true;
