@@ -10,8 +10,9 @@ zhtw.ScoopKept=沒有移除 Scoop。%n%n之後如果要移除，請在 PowerShel
 zhtw.ScoopRemovalFailed=Scoop 沒有完全移除，通常是有檔案仍在使用中。%n%n請重新開機後在 PowerShell 執行 scoop uninstall scoop；如果已經找不到 scoop 命令，可以直接刪除這個資料夾：%n%1
 ; Shown in the PowerShell window that runs the removal.
 zhtw.ScoopScriptTitle=移除 Scoop
-zhtw.ScoopScriptBusy=下列以 Scoop 安裝的程式仍在執行，要先結束才能移除 Scoop：
-zhtw.ScoopScriptTaskManager=已開啟工作管理員：請在「詳細資料」頁籤依 PID 找到這些程式，選取後按「結束工作」。
+zhtw.ScoopScriptBusy=下列程式從 Scoop 的資料夾執行（包括經由 KuraTako 預設版本執行的 PHP 與 Node.js），要先結束才能移除 Scoop：
+zhtw.ScoopScriptEnd=按 Enter 結束這些程式並繼續移除（例如 php artisan serve、npm run dev 等開發伺服器會停止）；輸入 n 再按 Enter 則不移除 Scoop。
+zhtw.ScoopScriptTaskManager=上列程式無法自動結束（例如以系統管理員身分執行）。已開啟工作管理員：請在「詳細資料」頁籤依 PID 找到這些程式，選取後按「結束工作」。
 zhtw.ScoopScriptWaiting=正在等待這些程式完全結束（最多 3 分鐘）…
 zhtw.ScoopScriptRetry=結束這些程式後按 Enter 重新檢查；輸入 n 再按 Enter 則不移除 Scoop。
 zhtw.ScoopScriptRemoving=正在移除 Scoop 與以 Scoop 安裝的程式…
@@ -89,9 +90,11 @@ begin
   Lines[Count] := Line;
 end;
 
-// The script first waits until nothing runs from the Scoop folder (Scoop would otherwise delete some apps and
-// then stop at a locked one), opening Task Manager to end them and waiting until they are fully gone, then answers Scoop's own "Are you sure? (yN)"
-// with yes, since the user already did. Exit codes: 0 removed, 1 not (fully) removed, 2 the user kept Scoop.
+// The script first makes sure nothing runs from the Scoop folder: Scoop would otherwise delete some apps and then
+// stop at a locked one. It lists those programs with their PIDs and listening ports (the dev servers PHP and
+// Node.js usually are) and ends them once the user presses Enter, waiting until they are fully gone; only what it
+// can't end (running as administrator) goes to Task Manager. Then it answers Scoop's own "Are you sure? (yN)" with
+// yes, since the user already did. Exit codes: 0 removed, 1 not (fully) removed, 2 the user kept Scoop.
 // Purge also deletes the persisted data ("scoop uninstall scoop -p").
 function WriteScoopRemovalScript(const Root, Path: String; const Purge: Boolean): Boolean;
 var
@@ -104,9 +107,63 @@ begin
   AddLine(Lines, '$Host.UI.RawUI.WindowTitle = ' + PowerShellLiteral(CustomMessage('ScoopScriptTitle')));
   AddLine(Lines, '$root = ' + PowerShellLiteral(Root));
   AddLine(Lines, '$scoop = Join-Path $root ''apps\scoop\current\bin\scoop.ps1''');
-  AddLine(Lines, '$apps = (Join-Path $root ''apps'') + ''\''');
+  // A program can run from Scoop through a link: KuraTako's default PHP and Node.js are the junctions
+  // runtimes\<php|node>\current, which point to apps\<app>\current. Windows reports such a process by the path it
+  // was started with (...\KuraTako\runtimes\node\current\node.exe, also Get-Process's Path), so ask for the file
+  // its image was really loaded from (QueryFullProcessImageName), which stays right even once a link in between
+  // is gone. Without it, Scoop stops at "access denied" on the running node.exe or a loaded php_curl.dll. The
+  // apps folder itself is compared by its real path too (GetFinalPathNameByHandle), in case %SCOOP% is a link.
+  // If the type can't be compiled, paths are compared as reported.
+  AddLine(Lines, '$native = $true');
+  AddLine(Lines, 'try {');
+  AddLine(Lines, '  Add-Type -ErrorAction Stop -TypeDefinition @''');
+  AddLine(Lines, 'using System; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;');
+  AddLine(Lines, 'public static class KuraTakoNative {');
+  AddLine(Lines, '  [DllImport("kernel32.dll", SetLastError = true)]');
+  AddLine(Lines, '  static extern IntPtr OpenProcess(uint access, bool inherit, int id);');
+  AddLine(Lines, '  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]');
+  AddLine(Lines, '  static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);');
+  AddLine(Lines, '  [DllImport("kernel32.dll")]');
+  AddLine(Lines, '  static extern bool CloseHandle(IntPtr handle);');
+  AddLine(Lines, '  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]');
+  AddLine(Lines, '  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);');
+  AddLine(Lines, '  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]');
+  AddLine(Lines, '  static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);');
+  // PROCESS_QUERY_LIMITED_INFORMATION is granted for the user's own processes.
+  AddLine(Lines, '  public static string ImagePath(int id) {');
+  AddLine(Lines, '    var process = OpenProcess(0x1000, false, id);');
+  AddLine(Lines, '    if (process == IntPtr.Zero) return null;');
+  AddLine(Lines, '    try {');
+  AddLine(Lines, '      var name = new StringBuilder(32768);');
+  AddLine(Lines, '      uint size = (uint)name.Capacity;');
+  AddLine(Lines, '      return QueryFullProcessImageNameW(process, 0, name, ref size) ? name.ToString() : null;');
+  AddLine(Lines, '    } finally { CloseHandle(process); }');
+  AddLine(Lines, '  }');
+  // No access rights, every share mode, and backup semantics so a folder opens.
+  AddLine(Lines, '  public static string RealPath(string path) {');
+  AddLine(Lines, '    using (var file = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {');
+  AddLine(Lines, '      if (file.IsInvalid) return path;');
+  AddLine(Lines, '      var real = new StringBuilder(32768);');
+  AddLine(Lines, '      var length = GetFinalPathNameByHandleW(file, real, (uint)real.Capacity, 0);');
+  AddLine(Lines, '      if (length == 0 || length >= real.Capacity) return path;');
+  AddLine(Lines, '      var s = real.ToString();');
+  AddLine(Lines, '      if (s.StartsWith(@"\\?\UNC\")) return @"\\" + s.Substring(8);');
+  AddLine(Lines, '      return s.StartsWith(@"\\?\") ? s.Substring(4) : s;');
+  AddLine(Lines, '    }');
+  AddLine(Lines, '  }');
+  AddLine(Lines, '}');
+  AddLine(Lines, '''@');
+  AddLine(Lines, '} catch { $native = $false }');
+  AddLine(Lines, 'function Get-ImagePath($p) {');
+  AddLine(Lines, '  if ($native) { $path = [KuraTakoNative]::ImagePath($p.Id); if ($path) { return $path } }');
+  AddLine(Lines, '  $p.Path');
+  AddLine(Lines, '}');
+  AddLine(Lines, '$apps = (Join-Path $root ''apps'')');
+  AddLine(Lines, 'if ($native) { $apps = [KuraTakoNative]::RealPath($apps) }');
+  AddLine(Lines, '$apps = $apps.TrimEnd(''\'') + ''\''');
   AddLine(Lines, '$taskManagerOpened = $false');
   AddLine(Lines, '$listed = @()');
+  AddLine(Lines, '$ended = @()');
   AddLine(Lines, 'while ($true) {');
   // An ended process can linger with its files still locked (Redis for Windows takes about a minute) and
   // without a readable path. Wait-Process returns as soon as its exit code is set, so wait for the ones
@@ -114,17 +171,34 @@ begin
   AddLine(Lines, '  $deadline = (Get-Date).AddMinutes(3)');
   AddLine(Lines, '  if ($listed.Count -gt 0 -and (Get-Process -Id $listed -ErrorAction SilentlyContinue)) { Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptWaiting')) + ' }');
   AddLine(Lines, '  while ($listed.Count -gt 0 -and (Get-Process -Id $listed -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }');
-  AddLine(Lines, '  $busy = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($apps, [StringComparison]::OrdinalIgnoreCase) })');
+  AddLine(Lines, '  $busy = @(Get-Process | Where-Object { $path = Get-ImagePath $_; $path -and $path.StartsWith($apps, [StringComparison]::OrdinalIgnoreCase) })');
   AddLine(Lines, '  if ($busy.Count -eq 0) { break }');
+  // The ports they listen on, so a dev server is recognised ("php.exe (PID 11552) Port 8000").
+  AddLine(Lines, '  $ports = @{}');
+  AddLine(Lines, '  try { foreach ($c in @(Get-NetTCPConnection -State Listen -ErrorAction Stop)) { $ports[[int]$c.OwningProcess] += @([int]$c.LocalPort) } } catch { }');
   AddLine(Lines, '  Write-Host ''''');
   AddLine(Lines, '  Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptBusy')) + ' -ForegroundColor Yellow');
-  AddLine(Lines, '  foreach ($p in $busy) { Write-Host (''  '' + $p.ProcessName + ''.exe (PID '' + $p.Id + '')  '' + $p.Path) }');
+  AddLine(Lines, '  foreach ($p in $busy) {');
+  AddLine(Lines, '    $line = ''  '' + $p.ProcessName + ''.exe (PID '' + $p.Id + '')''');
+  AddLine(Lines, '    if ($ports[$p.Id]) { $line += '' Port '' + ((@($ports[$p.Id]) | Sort-Object -Unique) -join '', '') }');
+  AddLine(Lines, '    Write-Host ($line + ''  '' + (Get-ImagePath $p))');
+  AddLine(Lines, '  }');
   AddLine(Lines, '  $listed = @($busy | ForEach-Object { $_.Id })');
+  // Ending is offered once per process: one still there after that couldn't be ended (another user's, or
+  // elevated), so Task Manager it is.
+  AddLine(Lines, '  $toEnd = @($listed | Where-Object { $ended -notcontains $_ })');
+  AddLine(Lines, '  Write-Host ''''');
+  AddLine(Lines, '  if ($toEnd.Count -gt 0) {');
+  AddLine(Lines, '    Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptEnd')));
+  AddLine(Lines, '    if ([Console]::ReadLine() -match ''^\s*n'') { exit ' + IntToStr(ScoopScriptSkipped) + ' }');
+  AddLine(Lines, '    $ended += $toEnd');
+  AddLine(Lines, '    foreach ($id in $toEnd) { try { Stop-Process -Id $id -Force -ErrorAction Stop } catch { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { Write-Host (''  PID '' + $id + '': '' + $_.Exception.Message) -ForegroundColor Yellow } } }');
+  AddLine(Lines, '    continue');
+  AddLine(Lines, '  }');
   AddLine(Lines, '  if (-not $taskManagerOpened) {');
   AddLine(Lines, '    $taskManagerOpened = $true');
-  AddLine(Lines, '    try { Start-Process taskmgr.exe; Write-Host ''''; Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptTaskManager')) + ' } catch { }');
+  AddLine(Lines, '    try { Start-Process taskmgr.exe; Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptTaskManager')) + '; Write-Host '''' } catch { }');
   AddLine(Lines, '  }');
-  AddLine(Lines, '  Write-Host ''''');
   AddLine(Lines, '  Write-Host ' + PowerShellLiteral(CustomMessage('ScoopScriptRetry')));
   AddLine(Lines, '  if ([Console]::ReadLine() -match ''^\s*n'') { exit ' + IntToStr(ScoopScriptSkipped) + ' }');
   AddLine(Lines, '}');
