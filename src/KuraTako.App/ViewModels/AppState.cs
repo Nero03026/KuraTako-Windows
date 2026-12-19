@@ -5,6 +5,7 @@ using KuraTako.Core.Engines;
 using KuraTako.Core.Models;
 using KuraTako.Core.Networking;
 using KuraTako.Core.Processes;
+using KuraTako.Core.Runtimes;
 using KuraTako.Core.Storage;
 using Microsoft.UI.Dispatching;
 
@@ -58,12 +59,20 @@ public sealed class AppState : ObservableObject
     public InstanceProcessManager Processes { get; }
     public BatchObservableCollection<InstanceViewModel> Instances { get; } = [];
     public BatchObservableCollection<InstalledBinary> Binaries { get; } = [];
+    public BatchObservableCollection<InstalledRuntime> Runtimes { get; } = [];
     public IReadOnlyList<string> ScoopRoots { get; private set; } = [];
 
     public AppSettings Settings { get; private set => Set(ref field, value); } = null!;
     public bool IsScanning { get; private set => Set(ref field, value); }
     public bool HasScannedBinaries { get; private set => Set(ref field, value); }
     public ScoopJob? ScoopJob { get; private set => Set(ref field, value); }
+    /// <summary>The Version Center shows PHP and Node.js rather than the databases; kept while the app runs.</summary>
+    public bool VersionCenterShowsRuntimes { get; set; }
+    /// <summary>
+    /// No vcruntime140.dll in the system folder: PHP for Windows needs the Visual C++ Redistributable, whose
+    /// installer requires administrator rights, so KuraTako can only point to it.
+    /// </summary>
+    public bool IsVcRuntimeMissing { get; private set => Set(ref field, value); }
 
     public int RunningCount => Instances.Count(i => i.Status == InstanceStatus.Running);
     public bool AnyActive => Instances.Any(i => i.Status is not (InstanceStatus.Stopped or InstanceStatus.Error));
@@ -204,6 +213,7 @@ public sealed class AppState : ObservableObject
     }
 
     public BinaryRemoval? RemovalFor(InstalledBinary binary) => BinaryRemoval.For(binary, ScoopInstallRoot, Paths);
+    public BinaryRemoval? RemovalFor(InstalledRuntime runtime) => BinaryRemoval.For(runtime, ScoopInstallRoot, Paths);
     /// <summary>Removing the package from the user's Scoop, installed or <see cref="IsScoopPackageUnfinished">unfinished</see>.</summary>
     public BinaryRemoval? RemovalFor(ScoopPackage package) =>
         _removableScoopPackages.Contains(package.Name) ? BinaryRemoval.ForScoopPackage(package.Name, ScoopInstallRoot) : null;
@@ -212,6 +222,18 @@ public sealed class AppState : ObservableObject
     /// <summary>Removes an installed version as <see cref="RemovalFor(InstalledBinary)"/> describes; the caller has confirmed.</summary>
     public Task RemoveBinaryAsync(InstalledBinary binary) =>
         RemovalFor(binary) is { } removal ? RemoveAsync(removal, $"{binary.Engine.DisplayName()} {binary.Version}") : Task.CompletedTask;
+
+    /// <summary>Removes a PHP or Node.js version as <see cref="RemovalFor(InstalledRuntime)"/> describes; the caller has confirmed.</summary>
+    public Task RemoveRuntimeAsync(InstalledRuntime runtime) =>
+        RemovalFor(runtime) is { } removal ? RemoveAsync(removal, runtime.DisplayName) : Task.CompletedTask;
+
+    /// <summary>Opens a terminal whose PATH (and, for PHP, ini folders) use <paramref name="runtime"/>; nothing global changes.</summary>
+    public void OpenRuntimeTerminal(InstalledRuntime runtime, string? workingDirectory = null)
+    {
+        var folder = workingDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        try { Shell.OpenPowerShell(RuntimeTerminal.Script(runtime, folder), RuntimeTerminal.WindowTitle(runtime), Settings.PreferredTerminal); }
+        catch (InvalidOperationException e) { Notify(e.Message, isError: true); }
+    }
 
     /// <summary>Removes the package from the user's Scoop (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
     public Task RemoveScoopPackageAsync(ScoopPackage package) =>
@@ -258,11 +280,12 @@ public sealed class AppState : ObservableObject
         {
             var settings = Settings;
             var userRoot = ScoopInstallRoot;
-            var (roots, found, installedPkgs, unfinishedPkgs, removablePkgs) = await Task.Run(async () =>
+            var (roots, found, runtimes, installedPkgs, unfinishedPkgs, removablePkgs, vcMissing) = await Task.Run(async () =>
             {
                 var allRoots = BinaryScanner.DefaultScoopRoots();
                 var scanRoots = settings.AutoScanScoop ? allRoots : [];
                 var binaries = await Scanner.ScanAsync(scanRoots, settings.CustomBinaryDirectories).ConfigureAwait(false);
+                var runtimes = Scanner.ScanRuntimes(scanRoots, settings.CustomBinaryDirectories);
                 var pkgs = new HashSet<string>(
                     ScoopCatalog.All.Where(p => allRoots.Any(r => ScoopCli.IsInstalled(r, p))).Select(p => p.Name),
                     StringComparer.OrdinalIgnoreCase);
@@ -273,23 +296,28 @@ public sealed class AppState : ObservableObject
                 var removable = new HashSet<string>(
                     ScoopCatalog.All.Where(p => unfinished.Contains(p.Name) || ScoopCli.IsInstalled(userRoot, p.Name)).Select(p => p.Name),
                     StringComparer.OrdinalIgnoreCase);
-                return (scanRoots, binaries, pkgs, unfinished, removable);
+                var vcMissing = !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vcruntime140.dll"));
+                return (scanRoots, binaries, runtimes, pkgs, unfinished, removable, vcMissing);
             });
             ScoopRoots = roots;
             _installedScoopPackages = installedPkgs;
             _unfinishedScoopPackages = unfinishedPkgs;
             _removableScoopPackages = removablePkgs;
+            IsVcRuntimeMissing = vcMissing;
             Binaries.ReplaceAll(found);
+            Runtimes.ReplaceAll(runtimes);
             OnPropertyChanged(nameof(ScoopRoots));
         }
         finally { IsScanning = false; HasScannedBinaries = true; }
     }
 
-    public async Task<IReadOnlyList<InstalledBinary>> AddCustomDirectoryAsync(string directory)
+    /// <summary>Adds a folder holding database servers, PHP or Node.js; returns what was found in it.</summary>
+    public async Task<IReadOnlyList<string>> AddCustomDirectoryAsync(string directory)
     {
-        var found = await Task.Run(() => Scanner.DetectAsync(directory));
+        var (binaries, runtimes) = await Task.Run(async () => (await Scanner.DetectAsync(directory), BinaryScanner.DetectRuntimes(directory)));
+        List<string> found = [.. binaries.Select(b => $"{b.Engine.DisplayName()} {b.Version}"), .. runtimes.Select(r => r.DisplayName)];
         if (found.Count == 0) return found;
-        var root = found[0].RootDirectory;
+        var root = binaries.Count > 0 ? binaries[0].RootDirectory : runtimes[0].RootDirectory;
         if (!Settings.CustomBinaryDirectories.Contains(root, StringComparer.OrdinalIgnoreCase))
             SaveSettings(Settings with { CustomBinaryDirectories = [.. Settings.CustomBinaryDirectories, root] });
         await RescanBinariesAsync();
@@ -310,9 +338,10 @@ public sealed class AppState : ObservableObject
         List<(CommandSpec, Func<bool>)> steps = [];
         if (!IsScoopInstalled) steps.Add((ScoopCli.InstallScoop(root, ps), () => ScoopCli.IsInstalled(root)));
         steps.Add((ScoopCli.InstallPackage(root, package, ps), () => ScoopCli.IsInstalled(root, package)));
-        return StartScoopJob(new ScoopJob(package.DisplayName, "安裝"), steps, package.Name == "mongosh"
-            ? "MongoDB 實例的「開啟 CLI」現在可以使用了。"
-            : $"已加入 {package.Engine.DisplayName()} 的版本清單，可以建立實例了。");
+        return StartScoopJob(new ScoopJob(package.DisplayName, "安裝"), steps,
+            package.Name == "mongosh" ? "MongoDB 實例的「開啟 CLI」現在可以使用了。"
+            : package.Runtime is not null ? $"已加入 {package.Product.DisplayName} 的版本清單，可以用這個版本開啟終端機了。"
+            : $"已加入 {package.Product.DisplayName} 的版本清單，可以建立實例了。");
     }
 
     public Task CancelScoopJobAsync() { ScoopJob?.Cancel(); return _scoopTask; }

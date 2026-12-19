@@ -73,12 +73,12 @@
 | Valkey | 🔲 | 沒有可取得的 Windows 版本；自訂資料夾可加入自行編譯的版本 |
 | Memcached | ✅ 已實機驗證（1.6.8） | 社群原生編譯（Scoop `memcached`），以命令列參數啟動 |
 
-## 4. PHP 與 Node.js 🔲
+## 4. PHP 與 Node.js
 
 目標與範圍見 [#12](https://github.com/Nero03026/KuraTako-Windows/issues/12)，實作計畫見 [#9](https://github.com/Nero03026/KuraTako-Windows/issues/9)。
 
-- **模型**：執行環境不是實例（沒有 Port、資料目錄與啟停），所以不加入 `DatabaseEngineType`：加入的話會出現在新增實例對話框，`EngineDriver` 每個 switch 都要處理，而且這個列舉的 JSON 名稱與 macOS 的 manifest 共用。改為另立 `RuntimeType`（`node`、`php`）與 `RuntimeMetadata`，共用 `BinaryScanner` 的 Scoop 掃描、`ScoopCli` 的安裝與移除、`BinaryRemoval`。「使用中」指的是目前的預設版本，而不是被實例引用。
-- **Scoop 套件**（2026-12-19 查證）：
+- **模型** ✅：執行環境不是實例（沒有 Port、資料目錄與啟停），所以不加入 `DatabaseEngineType`：加入的話會出現在新增實例對話框，`EngineDriver` 每個 switch 都要處理，而且這個列舉的 JSON 名稱與 macOS 的 manifest 共用。改為另立 `RuntimeType`（`php`、`node`）、`RuntimeMetadata` 與 `InstalledRuntime`，共用 `BinaryScanner` 的 Scoop 掃描、`ScoopCli` 的安裝與移除、`BinaryRemoval`。`ScoopCatalog` 的套件以 `Product`（資料庫引擎或執行環境之一）標示安裝的是什麼。「使用中」指的是目前的預設版本，而不是被實例引用。
+- **Scoop 套件** ✅（2026-12-19 查證）：
 
   | | Main bucket | Versions bucket |
   | :--- | :--- | :--- |
@@ -88,16 +88,21 @@
   - 套件名稱比對要接受 `-nts` 後綴，並排除 `phpXX-xdebug`、`php-xdebug`（擴充套件）、`phpstorm` 與 `nodejs-nightly`。
   - Node.js 套件不用 shim，而是以 `env_add_path` 把 `current`、`current\bin` 放到使用者 PATH 最前面；npm 的全域 prefix 在 `persist\<套件>\bin`，所以全域套件是每個 Scoop 套件各一份。
   - PHP 套件以 `env_set` 設定使用者環境變數 `PHP_INI_SCAN_DIR=<套件>\current\cli;…\cli\conf.d`，而這個變數全域只有一份：執行另一個版本的 `php.exe` 會讀到這個套件的 `php.ini` 與擴充，載入 API 版本不符的 DLL。
-  - ❓ PHP 推薦 Thread Safe 或 NTS：只在命令列使用時兩者都可以，NTS 略快，但 Versions bucket 只有 `php86-nts` 提供 NTS。
-- **以指定版本開啟終端機**：PATH 最前面加上該版本的目錄（Node.js 另加 npm 的全域 prefix），PHP 另設 `PHP_INI_SCAN_DIR`；沿用 `Shell.OpenPowerShell`。
-- **切換預設版本**（新開的終端機使用的版本）：取代 Laragon 的核心功能。
+  - PHP 推薦 Thread Safe 的 `php`：只在命令列使用時兩者都可以，NTS 略快，但 Versions bucket 的舊版只有 Thread Safe（只有 `php86-nts` 提供 NTS），推薦一致的建置比較好理解。版本中心以 `php8ts.dll`／`php8.dll` 判斷並標示 TS／NTS。
+  - 版本從 Scoop 的 manifest 或 PE 檔的版本資訊讀取，自訂資料夾則退回資料夾名稱，一律不執行 `php.exe`／`node.exe`（見下方 VC++ 一節）。KuraTako 下載的版本放在 `bin\php\<版本>`、`bin\node\<版本>`。
+  - 以 Scoop 安裝前先說明 Scoop 會變更的使用者環境：PHP 的 shim 與 `PHP_INI_SCAN_DIR`、Node.js 的使用者 PATH；系統 PATH 中的版本仍然優先。
+  - 移除與資料庫相同：使用者自己的 Scoop 以 `scoop uninstall` 移除（`persist` 資料保留），自訂資料夾只從清單移除；全域 Scoop 需要系統管理員權限，不提供移除。
+- **以指定版本開啟終端機** ✅（`RuntimeTerminal`）：只影響那個終端機，不變更任何環境變數。沿用 `Shell.OpenPowerShell`，可選擇起始資料夾。
+  - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
+  - PHP：有 `cli` 資料夾（Scoop 的套件）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。
+- **切換預設版本** 🔲（新開的終端機使用的版本）：取代 Laragon 的核心功能。
   - ❓ 做法：建議由 KuraTako 管理 junction，`%LOCALAPPDATA%\KuraTako\runtimes\<php|node>\current` 指向選定的版本，第一次使用時加到使用者 PATH 最前面。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。另一個做法是 `scoop reset <套件>`，只支援 Scoop 套件，切換後也要重開終端機。
   - **系統 PATH 優先**：Windows 的有效 PATH 是「系統 PATH + 使用者 PATH」，KuraTako 只能改使用者 PATH。官方 MSI 安裝的 Node.js，以及 Laragon 的「加入 PATH」，都寫在系統 PATH（開發機實測），會蓋過 KuraTako 的選擇。所以 KuraTako 要從登錄組出新終端機的有效 PATH（HKLM 唯讀 + HKCU），實際解析出會用到的 `php.exe`／`node.exe`；被蓋過時，列出要使用者自行清除的項目。KuraTako 不修改系統 PATH。
   - 「目前預設」從實際的 PATH 推導，不另外存一份設定。Scoop 安裝或更新 PHP／Node.js 時，會把自己的 PATH 項目放回最前面並重設 `PHP_INI_SCAN_DIR`。由 KuraTako 執行的 Scoop 作業，完成後自動恢復；在 KuraTako 以外執行的，偵測到後提示使用者。
   - 寫入 HKCU 的 PATH 時，不可用 `Environment.SetEnvironmentVariable(..., EnvironmentVariableTarget.User)`：它以 `REG_SZ` 寫入，會讓 `REG_EXPAND_SZ` 的 PATH 裡的 `%USERPROFILE%` 等變數失效。改用 Registry API 保留值的型別（讀取時用 `DoNotExpandEnvironmentNames`），再廣播 `WM_SETTINGCHANGE`。這屬於 Win32，放在 App 專案，Core 只定義介面。
-- **VC++ 可轉散發套件**：PHP 需要 VC++ runtime。它的安裝程式是 MSI（Scoop 的 `extras/vcredist2022`），需要系統管理員權限，所以 KuraTako 不代裝，只偵測並提供指引。執行 `php -v` 偵測版本時，若缺少 DLL，Windows 會跳出系統錯誤對話框（`0xC0000135`）：需先 `SetErrorMode(SEM_FAILCRITICALERRORS)`，或只讀 PE 版本資訊。❓ 缺少或版本太舊時的處理方式。
-- **ARM64**：Node.js 有原生 arm64 建置；PHP 只有 x64／x86，在 ARM64 的 Windows 11 上以 x64 模擬執行。
-- **從 Laragon 搬遷**：
+- **VC++ 可轉散發套件** ✅：PHP 需要 VC++ runtime。它的安裝程式是 MSI（Scoop 的 `extras/vcredist2022`），需要系統管理員權限，所以 KuraTako 不代裝，只偵測並提供指引。執行 `php -v` 偵測版本時，若缺少 DLL，Windows 會跳出系統錯誤對話框（`0xC0000135`）：所以 KuraTako 只讀 PE 版本資訊。`System32\vcruntime140.dll` 不存在時，PHP 卡片顯示警告與 Microsoft 下載頁面的連結。❓ 版本太舊時的處理方式。
+- **ARM64** ✅：Node.js 有原生 arm64 建置；PHP 只有 x64／x86，在 ARM64 的 Windows 11 上以 x64 模擬執行。版本中心從 PE 標頭讀出架構，與 Windows 不同時標示出來。
+- **從 Laragon 搬遷** 🔲：「新增資料夾」已可加入 Laragon 的 PHP、Node.js 版本資料夾。
   - 偵測 Laragon 的位置，把 `bin` 底下的資料庫、PHP、Node.js 資料夾加為自訂資料夾。
   - 資料庫的資料以「既有資料目錄建立實例」接手。❓ 複製一份，或直接使用原資料夾。
   - Laragon 開機自動啟動時會佔用 3306 等 Port。
@@ -127,7 +132,7 @@
 - 主視窗 ✅：`NavigationView`（對應 macOS 的 `NavigationSplitView`）、Mica 背景，標題列延伸到內容區（`ExtendsContentIntoTitleBar`）並顯示 App 圖示。左側為實例列表（狀態燈號）、執行中數量與「全部啟動 / 全部停止」；頁尾為「新增實例」、「版本中心」、設定。左側收合為圖示列時，狀態燈號改為圖示上的徽章，「全部啟動 / 全部停止」改為直排圖示按鈕。
 - 實例詳細頁 ✅：狀態、PID、記憶體、運行時間；連線網址與 CLI 指令（可複製）、測試連線、開啟 CLI；自動啟動與鎖定設定檔開關；即時日誌（關鍵字篩選、自動捲動、清空）；開啟資料夾、編輯設定檔、刪除實例。
 - 新增實例對話框 ✅：依引擎顯示對應選項（PostgreSQL 使用者、Redis 密碼與 AOF、MongoDB Replica Set、Memcached 記憶體上限），自動建議未被使用的 Port。
-- 版本中心 ✅：依引擎列出偵測到的版本與來源、各實例使用狀況；Scoop 套件可一鍵安裝（或複製指令自行執行），安裝進度、取消與結果顯示在頁首的卡片；未安裝 Scoop 時提供「安裝 Scoop」。在其他頁面完成安裝時以橫幅通知，失敗時可直接查看安裝過程。
+- 版本中心 ✅：分「資料庫」與「PHP 與 Node.js」兩個分頁（記住上次的選擇）。依引擎列出偵測到的版本與來源、各實例使用狀況；Scoop 套件可一鍵安裝（或複製指令自行執行），安裝進度、取消與結果顯示在頁首的卡片；未安裝 Scoop 時提供「安裝 Scoop」。在其他頁面完成安裝時以橫幅通知，失敗時可直接查看安裝過程。
 - 歡迎頁 ✅：依目前狀態引導下一步：安裝 Scoop → 安裝資料庫 → 建立實例。MongoDB 實例找不到 `mongosh` 時，實例頁面提供「以 Scoop 安裝」。
 - 結束 App ✅：預設先優雅停止所有資料庫（顯示進度遮罩）再關閉；可改為「保持在背景執行」，下次開啟時接管。
 - 通知區域圖示（對應 MenuBarExtra）✅（`Platform/TrayIcon.cs`）：直接以 Win32 `Shell_NotifyIconW`（`NOTIFYICON_VERSION_4`）實作，搭配隱藏的頂層視窗接收訊息，不使用 `H.NotifyIcon.WinUI`，少一個相依套件。
