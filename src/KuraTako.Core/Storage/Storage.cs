@@ -58,6 +58,9 @@ namespace KuraTako.Core.Storage
         public string SettingsFile => Path.Combine(BaseDirectory, "settings.json");
         public string CachedManifestFile => Path.Combine(CacheDirectory, "manifest.json");
         public string CrashLogFile => Path.Combine(BaseDirectory, "crash.log");
+        public string RuntimesDirectory => Path.Combine(BaseDirectory, "runtimes");
+        /// <summary>The junction to the default PHP or Node.js version, which stays on the user PATH (<see cref="Runtimes.RuntimeDefaults"/>).</summary>
+        public string RuntimeLink(RuntimeType runtime) => Path.Combine(RuntimesDirectory, runtime.Metadata().Id, "current");
 
         public InstanceDirectoryLayout InstanceLayout(Guid id) => new(Path.Combine(InstancesDirectory, id.ToString("D")));
 

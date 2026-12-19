@@ -12,6 +12,9 @@
 - 「開啟終端機」：開啟使用指定 PHP 或 Node.js 版本的 PowerShell，也可選擇起始資料夾。只影響那個終端機，不變更 PATH 等環境變數；PHP 會讀那個版本自己的設定檔
 - 「新增資料夾」也可加入 PHP 與 Node.js 的版本資料夾（例如 Laragon 的 `bin\php\php-8.3.30-Win32-vs16-x64`）
 - 找不到 Visual C++ 可轉散發套件時，PHP 卡片會提示並提供 Microsoft 下載頁面的連結
+- 「設為預設」：選擇新開的終端機使用的 PHP 與 Node.js 版本，取代 Laragon 的版本切換。第一次設定時把 KuraTako 的資料夾加到使用者 PATH，之後切換不再變更環境變數，已開啟的終端機也立即生效；不需要系統管理員權限，Laragon 等自訂資料夾的版本也可以。通知區域選單也能切換
+- 版本中心顯示新開的終端機實際會用到哪個版本；系統 PATH 中的版本（例如 Node.js 官方安裝程式、Laragon 的「加入 PATH」）優先時，列出要自行移除的項目
+- KuraTako 以外的 Scoop 作業改動 PATH 或 `PHP_INI_SCAN_DIR` 時，版本中心會提示並可一鍵「恢復」；由 KuraTako 執行的 Scoop 作業完成後自動恢復
 
 ## [0.2.0] - 2026-12-19
 
