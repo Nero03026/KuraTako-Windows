@@ -77,6 +77,13 @@ public static class PhpExtensions
         new("sodium", "現代加密函式", PhpExtensionGroup.Common),
     ];
 
+    /// <summary>
+    /// Turned on for a PHP that KuraTako downloads, unless the user unticks it: the official ZIP enables none, Composer
+    /// needs <c>openssl</c> (and uses <c>curl</c> and <c>zip</c>), and projects reach the databases through these drivers.
+    /// </summary>
+    public static IReadOnlySet<string> Recommended { get; } = new HashSet<string>(
+        ["pdo_mysql", "mysqli", "pdo_pgsql", "pdo_sqlite", "openssl", "mbstring", "curl", "zip", "fileinfo"], StringComparer.Ordinal);
+
     public static string ConfigFile(string phpDirectory) => Path.Combine(phpDirectory, "cli", "conf.d", FileName);
 
     /// <summary>

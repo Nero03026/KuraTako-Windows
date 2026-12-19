@@ -64,11 +64,19 @@ namespace KuraTako.Core.Storage
 
         public InstanceDirectoryLayout InstanceLayout(Guid id) => new(Path.Combine(InstancesDirectory, id.ToString("D")));
 
-        public string ManagedBinaryDirectory(DatabaseEngineType engine, string version)
+        public string ManagedBinaryDirectory(DatabaseEngineType engine, string version) => ManagedDirectory(engine.Metadata().Id, version);
+
+        /// <summary>A PHP or Node.js version KuraTako downloaded: <c>bin\php\8.4.29</c>, <c>bin\php\8.4.29-nts</c>, <c>bin\node\22.24.0</c>.</summary>
+        public string ManagedRuntimeDirectory(RuntimeType runtime, string folderName) => ManagedDirectory(runtime.Metadata().Id, folderName);
+
+        /// <summary>Where a download is kept and extracted until it is complete (<see cref="Runtimes.RuntimeInstaller"/>).</summary>
+        public string DownloadsDirectory => Path.Combine(CacheDirectory, "downloads");
+
+        private string ManagedDirectory(string kind, string version)
         {
             if (!PathSafety.IsSafePathComponent(version))
                 throw new ArgumentException($"無效或不安全的版本識別碼：{version}", nameof(version));
-            var root = Path.GetFullPath(Path.Combine(BinDirectory, engine.Metadata().Id));
+            var root = Path.GetFullPath(Path.Combine(BinDirectory, kind));
             var target = Path.GetFullPath(Path.Combine(root, version));
             if (!target.StartsWith(root + Path.DirectorySeparatorChar, PathSafety.PathComparison))
                 throw new ArgumentException($"無效或不安全的版本識別碼：{version}", nameof(version));
