@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using KuraTako.App.Platform;
 using KuraTako.App.ViewModels;
 using KuraTako.Core.Binaries;
@@ -7,6 +8,7 @@ using KuraTako.Core.Models;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 
@@ -14,6 +16,8 @@ namespace KuraTako.App.Views;
 
 public sealed partial class VersionCenterView : UserControl
 {
+    private static readonly Uri VcRuntimeDownloadPage = new("https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist");
+
     private readonly AppState _state;
     private readonly MainWindow _window;
     private ScoopJob? _job;
@@ -23,26 +27,51 @@ public sealed partial class VersionCenterView : UserControl
         _state = state;
         _window = window;
         InitializeComponent();
-        Loaded += (_, _) => { _state.PropertyChanged += OnStateChanged; _state.Binaries.CollectionChanged += OnBinariesChanged; AttachJob(); };
-        Unloaded += (_, _) => { _state.PropertyChanged -= OnStateChanged; _state.Binaries.CollectionChanged -= OnBinariesChanged; DetachJob(); };
-        Render();
+        Loaded += (_, _) =>
+        {
+            _state.PropertyChanged += OnStateChanged;
+            _state.Binaries.CollectionChanged += OnBinariesChanged;
+            _state.Runtimes.CollectionChanged += OnBinariesChanged;
+            AttachJob();
+        };
+        Unloaded += (_, _) =>
+        {
+            _state.PropertyChanged -= OnStateChanged;
+            _state.Binaries.CollectionChanged -= OnBinariesChanged;
+            _state.Runtimes.CollectionChanged -= OnBinariesChanged;
+            DetachJob();
+        };
+        // Selecting the tab renders the page (OnKindChanged).
+        KindBar.SelectedItem = _state.VersionCenterShowsRuntimes ? RuntimesTab : DatabasesTab;
         AttachJob();
     }
 
+    private bool ShowsRuntimes => KindBar.SelectedItem == RuntimesTab;
+
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled)) Render();
+        if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)) Render();
         if (e.PropertyName == nameof(AppState.ScoopJob)) AttachJob();
     }
 
     private void OnBinariesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Render();
 
+    private void OnKindChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        _state.VersionCenterShowsRuntimes = ShowsRuntimes;
+        Render();
+    }
+
     private void Render()
     {
         ScanRing.IsActive = _state.IsScanning;
         RenderScoopInfo();
+        Description.Text = ShowsRuntimes
+            ? "本機的 PHP 與 Node.js 版本。「開啟終端機」只讓那個終端機使用選定的版本，不會變更 PATH 等環境變數。"
+            : "本機的資料庫執行檔，可供多個實例共用；仍有實例使用的版本無法移除。";
         EngineList.Children.Clear();
-        foreach (var engine in Enum.GetValues<DatabaseEngineType>()) EngineList.Children.Add(BuildEngineCard(engine));
+        if (ShowsRuntimes) foreach (var runtime in Enum.GetValues<RuntimeType>()) EngineList.Children.Add(BuildRuntimeCard(runtime));
+        else foreach (var engine in Enum.GetValues<DatabaseEngineType>()) EngineList.Children.Add(BuildEngineCard(engine));
     }
 
     private void RenderScoopInfo()
@@ -54,7 +83,7 @@ public sealed partial class VersionCenterView : UserControl
             (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Success, "已安裝 Scoop", $"掃描位置：{string.Join("、", _state.ScoopRoots.DefaultIfEmpty(_state.ScoopInstallRoot))}");
         else
         {
-            (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Informational, "尚未安裝 Scoop", "Scoop 是不需要系統管理員權限的套件管理工具，安裝後即可在下方一鍵安裝各個資料庫版本。");
+            (ScoopInfo.Severity, ScoopInfo.Title, ScoopInfo.Message) = (InfoBarSeverity.Informational, "尚未安裝 Scoop", "Scoop 是不需要系統管理員權限的套件管理工具，安裝後即可在下方一鍵安裝資料庫、PHP 與 Node.js 的各個版本。");
             var install = new Button { Content = "安裝 Scoop", Style = Ui.Resource<Style>("AccentButtonStyle"), IsEnabled = !_state.IsScoopBusy };
             install.Click += async (_, _) => await _window.InstallWithScoopAsync(null);
             ScoopInfo.ActionButton = install;
@@ -64,31 +93,60 @@ public sealed partial class VersionCenterView : UserControl
     private Border BuildEngineCard(DatabaseEngineType engine)
     {
         var binaries = _state.Binaries.Where(b => b.Engine == engine).ToList();
-        var stack = Ui.Stack(spacing: 10, children: [Ui.Stack(Orientation.Horizontal, 10, children: [
-            new Ellipse { Width = 10, Height = 10, Fill = AppBrushes.Accent(engine), VerticalAlignment = VerticalAlignment.Center },
-            new TextBlock { Text = engine.DisplayName(), Style = Ui.Resource<Style>("SubtitleTextBlockStyle") },
-            new TextBlock { Text = binaries.Count == 0 ? "尚未安裝" : $"{binaries.Count} 個版本", Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center },
-        ])]);
+        var stack = Ui.Stack(spacing: 10, children: [CardHeader(AppBrushes.Accent(engine), engine.DisplayName(), binaries.Count)]);
 
         foreach (var b in binaries) stack.Children.Add(BuildBinaryRow(b));
 
         var packages = ScoopCatalog.For(engine).ToList();
-        if (packages.Count > 0 && !packages.All(_state.IsScoopPackageInstalled))
-        {
-            var list = Ui.Stack(spacing: 4);
-            foreach (var p in packages) list.Children.Add(BuildPackageRow(p));
-            stack.Children.Add(new Expander
-            {
-                Header = binaries.Count == 0 ? "以 Scoop 安裝" : "以 Scoop 安裝其他版本",
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                // Open when there is nothing else to show, or when a failed install needs attention.
-                IsExpanded = binaries.Count == 0 || packages.Any(_state.IsScoopPackageUnfinished), Content = list,
-            });
-        }
+        if (PackagesExpander(packages, binaries.Count > 0) is { } expander) stack.Children.Add(expander);
         else if (packages.Count == 0 && binaries.Count == 0)
             stack.Children.Add(new TextBlock { Text = "Scoop 目前沒有提供此引擎的 Windows 版本；如有可用的建置，請用「新增資料夾」加入。", Opacity = 0.65, TextWrapping = TextWrapping.Wrap });
 
         return Ui.Card(stack);
+    }
+
+    private Border BuildRuntimeCard(RuntimeType runtime)
+    {
+        var runtimes = _state.Runtimes.Where(r => r.Runtime == runtime).ToList();
+        var stack = Ui.Stack(spacing: 10, children: [CardHeader(AppBrushes.Accent(runtime), runtime.DisplayName(), runtimes.Count)]);
+        if (runtime == RuntimeType.Php && _state.IsVcRuntimeMissing) stack.Children.Add(VcRuntimeInfo());
+
+        foreach (var r in runtimes) stack.Children.Add(BuildRuntimeRow(r));
+        if (PackagesExpander(ScoopCatalog.For(runtime).ToList(), runtimes.Count > 0) is { } expander) stack.Children.Add(expander);
+        return Ui.Card(stack);
+    }
+
+    private static StackPanel CardHeader(Brush accent, string title, int versions) => Ui.Stack(Orientation.Horizontal, 10, children: [
+        new Ellipse { Width = 10, Height = 10, Fill = accent, VerticalAlignment = VerticalAlignment.Center },
+        new TextBlock { Text = title, Style = Ui.Resource<Style>("SubtitleTextBlockStyle") },
+        new TextBlock { Text = versions == 0 ? "尚未安裝" : $"{versions} 個版本", Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center },
+    ]);
+
+    /// <summary>The packages to install with Scoop, unless every one of them is installed already.</summary>
+    private Expander? PackagesExpander(IReadOnlyList<ScoopPackage> packages, bool hasVersions)
+    {
+        if (packages.Count == 0 || packages.All(_state.IsScoopPackageInstalled)) return null;
+        var list = Ui.Stack(spacing: 4);
+        foreach (var p in packages) list.Children.Add(BuildPackageRow(p));
+        return new Expander
+        {
+            Header = hasVersions ? "以 Scoop 安裝其他版本" : "以 Scoop 安裝",
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            // Open when there is nothing else to show, or when a failed install needs attention.
+            IsExpanded = !hasVersions || packages.Any(_state.IsScoopPackageUnfinished), Content = list,
+        };
+    }
+
+    private static InfoBar VcRuntimeInfo()
+    {
+        var link = new HyperlinkButton { Content = "前往下載頁面" };
+        link.Click += (_, _) => Shell.OpenUrl(VcRuntimeDownloadPage);
+        return new InfoBar
+        {
+            IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, ActionButton = link,
+            Title = "找不到 Visual C++ 可轉散發套件",
+            Message = "PHP 需要它才能執行。它的安裝程式需要系統管理員權限，KuraTako 無法代為安裝，請到 Microsoft 的下載頁面取得後自行安裝。",
+        };
     }
 
     private Grid BuildPackageRow(ScoopPackage package)
@@ -124,7 +182,7 @@ public sealed partial class VersionCenterView : UserControl
         if (_state.RemovalFor(package) is { } removal)
         {
             var remove = Ui.IconButton("\uE74D", unfinished ? $"以 Scoop 移除未完成的 {package.Name}" : $"以 Scoop 移除 {package.Name}",
-                async (_, _) => await ConfirmRemoveAsync(package.DisplayName, removal, () => _state.RemoveScoopPackageAsync(package), unfinished));
+                async (_, _) => await ConfirmRemoveAsync(package.DisplayName, removal, () => _state.RemoveScoopPackageAsync(package), unfinished, runtime: package.Runtime is not null));
             remove.IsEnabled = !_state.IsScoopBusy;
             actions.Children.Add(remove);
         }
@@ -149,24 +207,65 @@ public sealed partial class VersionCenterView : UserControl
         create.Click += async (_, _) => await _window.ShowCreateInstanceDialogAsync(binary.Engine);
         var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, create, Ui.IconButton("\uE838", "開啟資料夾", (_, _) => Shell.OpenFolder(binary.RootDirectory)));
         if (_state.RemovalFor(binary) is { } removal)
-        {
-            var (glyph, label) = removal.Kind switch
-            {
-                BinaryRemovalKind.ForgetFolder => ("\uE711", "從清單移除（不會刪除檔案）"),
-                BinaryRemovalKind.ScoopUninstall => ("\uE74D", $"以 Scoop 移除 {removal.Package}"),
-                _ => ("\uE74D", "刪除這個版本"),
-            };
-            // Kept enabled while instances use it: a disabled button shows no tooltip, so the dialog says why instead.
-            var remove = Ui.IconButton(glyph, label, async (_, _) =>
-                await ConfirmRemoveAsync($"{binary.Engine.DisplayName()} {binary.Version}", removal, () => _state.RemoveBinaryAsync(binary)));
-            remove.IsEnabled = removal.Kind != BinaryRemovalKind.ScoopUninstall || !_state.IsScoopBusy;
-            actions.Children.Add(remove);
-        }
+            actions.Children.Add(RemoveButton(removal, $"{binary.Engine.DisplayName()} {binary.Version}", () => _state.RemoveBinaryAsync(binary), runtime: false));
         return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
     }
 
+    private Grid BuildRuntimeRow(InstalledRuntime runtime)
+    {
+        var title = Ui.Stack(Orientation.Horizontal, 8, children: [
+            new TextBlock { Text = runtime.Version, Style = Ui.Resource<Style>("BodyStrongTextBlockStyle") },
+            Ui.Badge(runtime.PackageName is { } pkg ? $"Scoop · {pkg}" : runtime.Source.BadgeTitle()),
+        ]);
+        if (runtime.Build is { } build) title.Children.Add(Ui.Badge(build));
+        // Only when it differs from Windows itself: an x86 build, or x64 emulated on ARM64.
+        if (runtime.Architecture is { } arch && arch != RuntimeInformation.OSArchitecture) title.Children.Add(Ui.Badge(arch.ToString().ToLowerInvariant()));
+
+        var info = Ui.Stack(spacing: 2, children: [
+            title,
+            new TextBlock { Text = runtime.RootDirectory, Style = Ui.Resource<Style>("CaptionTextBlockStyle"), Opacity = 0.65, IsTextSelectionEnabled = true, TextTrimming = TextTrimming.CharacterEllipsis },
+        ]);
+
+        var inFolder = new MenuFlyoutItem { Text = "在資料夾中開啟…", Icon = new FontIcon { Glyph = "\uE838" } };
+        inFolder.Click += async (_, _) => await OpenTerminalInFolderAsync(runtime);
+        var terminal = new SplitButton
+        {
+            Content = "開啟終端機",
+            Flyout = new MenuFlyout { Items = { inFolder }, Placement = FlyoutPlacementMode.BottomEdgeAlignedRight },
+        };
+        ToolTipService.SetToolTip(terminal, $"開啟使用 {runtime.DisplayName} 的終端機，只影響這個終端機");
+        AutomationProperties.SetName(terminal, $"以 {runtime.DisplayName} 開啟終端機");
+        terminal.Click += (_, _) => _state.OpenRuntimeTerminal(runtime);
+
+        var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, terminal, Ui.IconButton("\uE838", "開啟資料夾", (_, _) => Shell.OpenFolder(runtime.RootDirectory)));
+        if (_state.RemovalFor(runtime) is { } removal)
+            actions.Children.Add(RemoveButton(removal, runtime.DisplayName, () => _state.RemoveRuntimeAsync(runtime), runtime: true));
+        return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
+    }
+
+    private Button RemoveButton(BinaryRemoval removal, string label, Func<Task> remove, bool runtime)
+    {
+        var (glyph, tooltip) = removal.Kind switch
+        {
+            BinaryRemovalKind.ForgetFolder => ("\uE711", "從清單移除（不會刪除檔案）"),
+            BinaryRemovalKind.ScoopUninstall => ("\uE74D", $"以 Scoop 移除 {removal.Package}"),
+            _ => ("\uE74D", "刪除這個版本"),
+        };
+        // Kept enabled while instances use it: a disabled button shows no tooltip, so the dialog says why instead.
+        var button = Ui.IconButton(glyph, tooltip, async (_, _) => await ConfirmRemoveAsync(label, removal, remove, runtime: runtime));
+        button.IsEnabled = removal.Kind != BinaryRemovalKind.ScoopUninstall || !_state.IsScoopBusy;
+        return button;
+    }
+
+    private async Task OpenTerminalInFolderAsync(InstalledRuntime runtime)
+    {
+        var result = await new Microsoft.Windows.Storage.Pickers.FolderPicker(_window.AppWindow.Id).PickSingleFolderAsync();
+        if (result is not null) _state.OpenRuntimeTerminal(runtime, result.Path);
+    }
+
     /// <param name="unfinished">Removing what a failed Scoop install left behind, rather than an installed version.</param>
-    private async Task ConfirmRemoveAsync(string label, BinaryRemoval removal, Func<Task> remove, bool unfinished = false)
+    /// <param name="runtime">A PHP or Node.js version rather than a database server.</param>
+    private async Task ConfirmRemoveAsync(string label, BinaryRemoval removal, Func<Task> remove, bool unfinished = false, bool runtime = false)
     {
         var users = _state.InstancesUsing(removal);
         if (users.Count > 0)
@@ -195,7 +294,8 @@ public sealed partial class VersionCenterView : UserControl
                       $"。\n\n位置：{removal.Directory}";
         }
         else message = $"會刪除這個資料夾：\n{removal.Directory}";
-        message += "\n\n實例的資料存放在 KuraTako 的資料目錄，不受影響。";
+        if (!runtime) message += "\n\n實例的資料存放在 KuraTako 的資料目錄，不受影響。";
+        else if (removal.Kind == BinaryRemovalKind.ScoopUninstall) message += "\n\nScoop 會保留這個套件存在 persist 資料夾的設定與資料（例如 php.ini、npm 全域套件），重新安裝時沿用。";
 
         var answer = await Dialogs.ShowAsync(new ContentDialog
         {
@@ -273,7 +373,7 @@ public sealed partial class VersionCenterView : UserControl
         if (result is null) return;
         var found = await _state.AddCustomDirectoryAsync(result.Path);
         _state.Notify(found.Count == 0
-            ? $"在「{result.Path}」中找不到支援的資料庫伺服器執行檔（例如 bin\\mysqld.exe、bin\\postgres.exe、redis-server.exe）。"
-            : $"已加入：{string.Join("、", found.Select(b => $"{b.Engine.DisplayName()} {b.Version}"))}", isError: found.Count == 0);
+            ? $"在「{result.Path}」中找不到支援的執行檔（例如 bin\\mysqld.exe、bin\\postgres.exe、redis-server.exe、php.exe、node.exe）。"
+            : $"已加入：{string.Join("、", found)}", isError: found.Count == 0);
     }
 }
