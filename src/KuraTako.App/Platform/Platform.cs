@@ -120,41 +120,11 @@ public static class InstalledPrograms
 
 public sealed class WindowsPortOwnerLookup : IPortOwnerLookup
 {
-    [DllImport("iphlpapi.dll", SetLastError = false)]
-    private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, [MarshalAs(UnmanagedType.Bool)] bool sort, int family, int tableClass, uint reserved);
-
     public string? DescribeListener(int port)
     {
-        var pid = FindPid(port, family: 2, rowSize: 24, portOff: 8, pidOff: 20)
-               ?? FindPid(port, family: 23, rowSize: 56, portOff: 20, pidOff: 52);
+        var pid = TcpListeners.All().Where(l => l.Port == port).Select(l => (int?)l.Pid).FirstOrDefault();
         if (pid is null) return null;
         try { using var p = Process.GetProcessById(pid.Value); return $"{p.ProcessName}.exe (PID {pid})"; }
         catch (ArgumentException) { return $"PID {pid}"; }
-    }
-
-    private static int? FindPid(int port, int family, int rowSize, int portOff, int pidOff)
-    {
-        var size = 0;
-        if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, family, 3, 0) != 122 || size <= 0) return null;
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            var buf = Marshal.AllocHGlobal(size);
-            try
-            {
-                var r = GetExtendedTcpTable(buf, ref size, false, family, 3, 0);
-                if (r == 122) continue;
-                if (r != 0) return null;
-                var count = Marshal.ReadInt32(buf);
-                for (var i = 0; i < count; i++)
-                {
-                    var row = buf + 4 + i * rowSize;
-                    var raw = (uint)Marshal.ReadInt32(row + portOff);
-                    if ((int)(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF)) == port) return Marshal.ReadInt32(row + pidOff);
-                }
-                return null;
-            }
-            finally { Marshal.FreeHGlobal(buf); }
-        }
-        return null;
     }
 }

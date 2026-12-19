@@ -51,6 +51,13 @@
      - 自訂資料夾：只從清單移除，不刪除檔案。
      - Scoop 未完成的安裝（`ScoopCli.IsUnfinished`：`apps\<套件>` 存在但沒有安裝完成時寫入的 manifest）：不會掃描成版本，所以安裝清單的該套件標示「上次安裝未完成」，提供「重新安裝」（Scoop 會先清除失敗的安裝）與移除（同樣是 `scoop uninstall`），並自動展開。只檢查使用者的 Scoop。
      - 安裝清單中標示「已安裝」的套件（在使用者的 Scoop）也有移除按鈕，與版本列的移除相同（`BinaryRemoval.ForScoopPackage`）。
+     - 執行中的程式：Scoop 移除或刪除資料夾前，先找出從那個資料夾執行的程式（`AppState.ProgramsUsingAsync`，見第 4 節「執行中的程式」），連同 PID、Port 與命令列列在確認對話框，按鈕改為「結束程式並移除」，先結束再移除。執行中的程式與它載入的 DLL 無法刪除，Scoop 原本會以「Couldn't remove …; it may be in use」中止，留下移除一半的套件（使用者回報）。
+   - **移除 Scoop** ✅（`ScoopCli.UninstallScoop`，App 內）：使用者的 Scoop 已安裝時，版本中心的「已安裝 Scoop」提示列有「移除 Scoop…」，與解除安裝程式的移除 Scoop 做法相同（第 7 節），但在作業卡片執行（逐行輸出、取消、逾時），不另開視窗。
+     - 確認對話框列出會一併移除的套件（`ScoopCli.Apps`）、位置、指向 Scoop 的預設 PHP／Node.js（會一併取消預設，`RuntimeDefaults.LinkedInto`；包括 PATH 已被其他程式拿掉而留下的 junction），以及從 Scoop 執行、會先結束的程式；可勾選一併刪除 `persist`（`-p`），預設不勾。仍有實例使用 Scoop 的資料庫時只列出這些實例，不能移除。
+     - 腳本先解除 Scoop 設為唯讀的連結，再執行 `scoop uninstall scoop` 並以 `Read-Host` 函式代替使用者回答確認（作業卡片的 PowerShell 以 `-NonInteractive` 執行，讀不到輸入）；以 `apps` 是否還在判斷成功。
+     - 成功後從使用者 PATH 刪除 Scoop 資料夾內的項目，`PHP_INI_SCAN_DIR` 只指向 Scoop 的資料夾時一併刪除（`RuntimeDefaults.RemoveVariablesInside`），並關閉「啟動時若尚未安裝 Scoop，詢問是否安裝」，使用者剛移除 Scoop，不再每次啟動都詢問。
+     - 保留 `persist` 時 Scoop 資料夾仍在，所以掃描的 Scoop 位置要有 `apps` 才算（`BinaryScanner.DefaultScoopRoots`），否則版本中心仍顯示「已安裝 Scoop」。
+     - 測試：以 `SCOOP` 指向假的 Scoop、`KURATAKO_HOME` 與 `KURATAKO_ENVIRONMENT_KEY` 指向暫存位置執行 App，經 junction 啟動一個監聽 Port 的 `node.exe`，以 UI Automation 走完整個流程：卡片列出該程式、對話框列出要結束的程式，確認後程式結束、`apps` 移除、`persist` 保留。
    - 🔲 `scoop cleanup` 會刪除舊版本目錄，使用該版本的實例會顯示「找不到資料庫執行檔」。需要提供「實例改用其他版本」（含主要版本升級的提醒）。
    - 🔲 以既有資料目錄建立實例：接手其他工具（例如 Laragon）留下的 MySQL／MariaDB 資料，需檢查版本相容，以及原本的程式是否仍在使用該資料夾。
 2. **自訂資料夾** ✅：版本中心「新增資料夾」可加入解壓縮的官方 ZIP（選根目錄或 `bin` 皆可），路徑存於 `settings.json` 的 `customBinaryDirectories`。移除只會從清單拿掉，不刪除檔案；仍被實例使用的版本不能移除。
@@ -101,6 +108,11 @@
   - 進度顯示在版本中心的作業卡片，與 Scoop 作業共用，同時只能進行一項。移除時刪除資料夾。HTTP 的 User-Agent 只有 `KuraTako/<版本>`。
   - 解壓縮與之後防毒軟體掃描新檔案可能要好幾分鐘，進度卻不動，使用者以為卡住而重新啟動 KuraTako 確認。所以解壓縮逐檔進行並回報已解壓縮的大小與百分比，之後的「設定並移到版本資料夾」另成一個階段；作業卡片顯示經過時間（結束後顯示總時間）。
   - 作業（下載或 Scoop 安裝）成功後，若重新掃描仍找不到新版本（防毒軟體還鎖著新檔案），隔 2、5、10 秒再掃描，過程寫在作業記錄；仍找不到時提示按「重新掃描」，不需要重新啟動 KuraTako。
+- **執行中的程式** ✅（`RunningPrograms`、`Platform/RunningPrograms.cs`）：PHP 與 Node.js 卡片列出執行中的 `php.exe`／`node.exe`（開發伺服器等），顯示命令列（`php artisan serve`；參數中的完整路徑只顯示檔名，完整命令列在提示）、PID、監聽的 Port 與執行檔位置，可個別「結束」或「全部結束」（確認後），不必開工作管理員。
+  - 以行程映像實際所在的路徑判斷（`QueryFullProcessImageName`），不用 `Process.MainModule`／`Get-Process` 的 `Path`：經由 KuraTako 預設版本的 junction 啟動的程式，Windows 以 junction 的路徑回報，看不出是哪個版本、哪個 Scoop。命令列以 `NtQueryInformationProcess`（`ProcessCommandLineInformation`）讀取，Port 以 `GetExtendedTcpTable` 讀取，都只需要 `PROCESS_QUERY_LIMITED_INFORMATION`。
+  - 只列出從 KuraTako 列出的版本、Scoop（包括移除一半、不再列為版本的套件）或 KuraTako 資料夾執行的程式：其他軟體也附帶 `node.exe`（例如 Adobe Creative Cloud），從這裡結束它是誤操作。
+  - 結束時連同它啟動的程式（`Process.Kill(entireProcessTree: true)`）：結束 `npm run dev` 也結束它執行的 vite，如同關閉它的終端機。結束前確認 PID 仍是同一個執行檔；結束不了的（以系統管理員身分執行）以通知列出，請使用者在工作管理員結束。
+  - 頁面顯示 PHP 與 Node.js 分頁時每 5 秒重新列出，只在清單改變時更新這一區，不重建頁面。
 - **以指定版本開啟終端機** ✅（`RuntimeTerminal`）：只影響那個終端機，不變更任何環境變數。沿用 `Shell.OpenPowerShell`，可選擇起始資料夾。
   - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
   - PHP：有 `cli` 資料夾（Scoop 的套件，或 KuraTako 為其他建置啟用了擴充）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。

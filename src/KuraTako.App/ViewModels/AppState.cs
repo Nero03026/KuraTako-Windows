@@ -30,6 +30,7 @@ public sealed class AppState : ObservableObject
     private HashSet<string> _removableScoopPackages = new(StringComparer.OrdinalIgnoreCase);
     private Task _jobTask = Task.CompletedTask;
     private bool _rescanAgain;
+    private bool _listingPrograms;
     private readonly Dictionary<RuntimeType, (DateTimeOffset At, IReadOnlyList<RuntimeRelease> Releases)> _releases = [];
 
     /// <summary>For the official PHP and Node.js sites; it identifies only the app and its version.</summary>
@@ -74,6 +75,9 @@ public sealed class AppState : ObservableObject
     public InstanceRepository Repository { get; }
     public BinaryScanner Scanner { get; }
     public RuntimeDefaults RuntimeDefaults { get; }
+    public IRunningPrograms Programs { get; } = new WindowsRunningPrograms();
+    /// <summary>The PHP and Node.js programs running (php.exe, node.exe, wherever they are), as <see cref="RefreshRuntimeProgramsAsync"/> last found them.</summary>
+    public IReadOnlyList<RunningProgram> RuntimePrograms { get; private set => Set(ref field, value); } = [];
     public InstanceProcessManager Processes { get; }
     public BatchObservableCollection<InstanceViewModel> Instances { get; } = [];
     public BatchObservableCollection<InstalledBinary> Binaries { get; } = [];
@@ -333,6 +337,118 @@ public sealed class AppState : ObservableObject
     /// <summary>Removes the package from the user's Scoop (<see cref="RemovalFor(ScoopPackage)"/>); the caller has confirmed.</summary>
     public Task RemoveScoopPackageAsync(ScoopPackage package) =>
         RemovalFor(package) is { } removal ? RemoveAsync(removal, package.DisplayName, package.Runtime) : Task.CompletedTask;
+
+    /// <summary>
+    /// Lists the running PHP and Node.js programs again (<see cref="RuntimePrograms"/>); the property changes only when
+    /// the list does. Only those run from a version KuraTako lists, from Scoop (also a package half removed, which is no
+    /// longer listed) or from KuraTako's folders: other software bundles node.exe too (Adobe Creative Cloud does),
+    /// and ending its copy from here would be a mistake.
+    /// </summary>
+    public async Task RefreshRuntimeProgramsAsync()
+    {
+        if (_listingPrograms) return;
+        _listingPrograms = true;
+        try
+        {
+            List<string> folders = [.. Runtimes.Select(r => r.RootDirectory), .. ScoopRoots, ScoopInstallRoot, Paths.BaseDirectory];
+            var programs = await Task.Run(() =>
+            {
+                var inside = RunningPrograms.Inside([.. folders, .. folders.Select(Programs.RealPath)]);
+                return ListPrograms(path => RunningPrograms.RuntimeOf(path) is not null && inside(path));
+            });
+            if (!RunningPrograms.SameAs(programs, RuntimePrograms)) RuntimePrograms = programs;
+        }
+        finally { _listingPrograms = false; }
+    }
+
+    /// <summary>
+    /// The programs running from <paramref name="directory"/> (its executable, or a DLL beside it, is held open), which
+    /// stop it from being deleted. Matched by where the executables really are, so also those started through a link.
+    /// </summary>
+    public Task<IReadOnlyList<RunningProgram>> ProgramsUsingAsync(string directory) =>
+        Task.Run(() => ListPrograms(RunningPrograms.Inside([directory, Programs.RealPath(directory)])));
+
+    private IReadOnlyList<RunningProgram> ListPrograms(Func<string, bool> include)
+    {
+        try { return Programs.List(include); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return []; }
+    }
+
+    /// <summary>Ends <paramref name="programs"/> (the user chose to); true when all are gone. Those left are named in a notice.</summary>
+    public async Task<bool> EndProgramsAsync(IReadOnlyList<RunningProgram> programs)
+    {
+        var left = await Task.Run(() => Programs.End(programs, TimeSpan.FromSeconds(10)));
+        await RefreshRuntimeProgramsAsync();
+        if (left.Count == 0) return true;
+        Notify($"無法結束 {string.Join("、", left.Select(p => p.Describe()))}，可能是以系統管理員身分執行。請在工作管理員結束它們後再試一次。", isError: true);
+        return false;
+    }
+
+    /// <summary>What removing the user's Scoop affects, for the confirmation (<see cref="PlanScoopRemovalAsync"/>).</summary>
+    public sealed record ScoopRemovalPlan(string Root, IReadOnlyList<string> Apps, IReadOnlyList<InstanceViewModel> Instances,
+        IReadOnlyList<RuntimeType> Defaults, IReadOnlyList<RunningProgram> Programs);
+
+    public async Task<ScoopRemovalPlan> PlanScoopRemovalAsync()
+    {
+        var root = ScoopInstallRoot;
+        var instances = Instances.Where(i => PathSafety.IsWithin(i.Instance.ServerBinaryPath, root) || PathSafety.IsWithin(i.Instance.BinaryRootPath, root)).ToList();
+        var (apps, defaults) = await Task.Run(() => (ScoopCli.Apps(root), RuntimeDefaults.LinkedInto(root)));
+        return new ScoopRemovalPlan(root, apps, instances, defaults, await ProgramsUsingAsync(root));
+    }
+
+    /// <summary>
+    /// Removes the user's Scoop and everything it installed (<see cref="ScoopCli.UninstallScoop"/>); the caller has
+    /// confirmed <paramref name="plan"/>. Ends the programs running from it first, and drops the defaults that point
+    /// into it, which would otherwise leave new terminals with a PHP or Node.js that no longer exists.
+    /// </summary>
+    public async Task RemoveScoopAsync(ScoopRemovalPlan plan, bool purge)
+    {
+        if (IsJobRunning) { Notify("另一項安裝或移除作業正在進行，請等它完成後再試。", isError: true); return; }
+        if (plan.Instances.Count > 0)
+        {
+            Notify($"仍有實例使用 Scoop 安裝的資料庫（{string.Join("、", plan.Instances.Select(i => i.Name))}），請先刪除這些實例。", isError: true);
+            return;
+        }
+        if (plan.Programs.Count > 0 && !await EndProgramsAsync(plan.Programs)) return;
+        if (await ProgramsUsingAsync(plan.Root) is { Count: > 0 } started)
+        {
+            Notify($"又有程式從 Scoop 執行：{string.Join("、", started.Select(p => p.Describe()))}。請再按一次「移除 Scoop」。", isError: true);
+            return;
+        }
+        foreach (var runtime in plan.Defaults)
+        {
+            try { await Task.Run(() => RuntimeDefaults.Clear(runtime)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Notify($"無法取消預設的 {runtime.DisplayName()}：{e.Message}", isError: true);
+                return;
+            }
+        }
+        if (plan.Defaults.Count > 0) await RefreshDefaultsAsync();
+        var root = plan.Root;
+        await StartScoopJob(new InstallJob("Scoop", "移除"),
+            [(ScoopCli.UninstallScoop(root, purge, ScoopCli.PowerShellPath()), () => !Directory.Exists(Path.Combine(root, "apps")))],
+            "已移除 Scoop 與它安裝的套件。", afterSteps: job => AfterScoopRemoved(root, job));
+    }
+
+    /// <summary>
+    /// Scoop's uninstaller leaves some of its PATH entries behind (it looks for them in the wrong place). And KuraTako
+    /// stops offering to install Scoop at startup, as the user has just removed it. Runs on the thread pool.
+    /// </summary>
+    private string? AfterScoopRemoved(string root, InstallJob job)
+    {
+        try { RuntimeDefaults.RemoveVariablesInside(root); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            OnUi(() => job.Append($"{ScoopCli.StepPrefix}無法從 PATH 移除 Scoop 的資料夾：{e.Message}"));
+        }
+        OnUi(() =>
+        {
+            if (Settings.PromptInstallScoop) SaveSettings(Settings with { PromptInstallScoop = false });
+            _ = RefreshDefaultsAsync();
+        });
+        return "已移除 Scoop 與它安裝的套件。之後啟動時不會再詢問是否安裝 Scoop；需要時可在版本中心重新安裝。";
+    }
 
     /// <summary>The runtime whose default version lives in what <paramref name="removal"/> deletes: removing it would leave new terminals without one.</summary>
     public RuntimeType? DefaultUsing(BinaryRemoval removal) =>
