@@ -11,6 +11,8 @@ using Microsoft.UI.Dispatching;
 
 namespace KuraTako.App.ViewModels;
 
+public enum NoticeKind { Success, Warning, Error }
+
 public sealed class AppState : ObservableObject
 {
     public const string HomeVariable = "KURATAKO_HOME";
@@ -102,9 +104,11 @@ public sealed class AppState : ObservableObject
     /// <summary>A failed install of the package is left in the user's Scoop (<see cref="ScoopCli.IsUnfinished"/>).</summary>
     public bool IsScoopPackageUnfinished(ScoopPackage package) => _unfinishedScoopPackages.Contains(package.Name);
 
-    public event Action<string, bool>? Notified;
+    public event Action<string, NoticeKind>? Notified;
     public event Action<ScoopJob>? ScoopJobFinished;
-    public void Notify(string message, bool isError = false) => Notified?.Invoke(message, isError);
+    public void Notify(string message, bool isError = false) => Notified?.Invoke(message, isError ? NoticeKind.Error : NoticeKind.Success);
+    /// <summary>Something worked, but not entirely as asked.</summary>
+    public void Warn(string message) => Notified?.Invoke(message, NoticeKind.Warning);
     public InstanceViewModel? Find(Guid id) => Instances.FirstOrDefault(i => i.Id == id);
 
     public async Task InitializeAsync()
@@ -253,6 +257,32 @@ public sealed class AppState : ObservableObject
         try { Shell.OpenPowerShell(RuntimeTerminal.Script(runtime, folder), RuntimeTerminal.WindowTitle(runtime), Settings.PreferredTerminal); }
         catch (InvalidOperationException e) { Notify(e.Message, isError: true); }
     }
+
+    /// <summary>
+    /// Opens a terminal in a project folder using the PHP and Node.js versions the project asks for
+    /// (<see cref="ProjectVersions"/>), and moves the folder to the front of the recent projects.
+    /// </summary>
+    public async Task OpenProjectTerminalAsync(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            Notify($"找不到資料夾「{folder}」，已從最近的專案移除。", isError: true);
+            ForgetRecentProject(folder);
+            return;
+        }
+        var installed = Runtimes.ToList();
+        var defaults = Enum.GetValues<RuntimeType>().ToDictionary(r => r, DefaultRuntime);
+        var plan = await Task.Run(() => ProjectVersions.Plan(folder, installed, r => defaults[r]));
+        try { Shell.OpenPowerShell(RuntimeTerminal.ProjectScript(plan, folder), RuntimeTerminal.ProjectWindowTitle(folder), Settings.PreferredTerminal); }
+        catch (InvalidOperationException e) { Notify(e.Message, isError: true); return; }
+        SaveSettings(Settings with { RecentProjectFolders = RecentProjects.Add(Settings.RecentProjectFolders, folder) });
+        // The terminal says the same; a version the project asks for but isn't installed is for KuraTako to install.
+        var message = $"已在 {RecentProjects.Name(folder)} 開啟終端機。\n{string.Join("\n", plan.Select(p => p.Describe()))}";
+        if (plan.Any(p => p.Unmet)) Warn(message); else Notify(message);
+    }
+
+    public void ForgetRecentProject(string folder) =>
+        SaveSettings(Settings with { RecentProjectFolders = RecentProjects.Remove(Settings.RecentProjectFolders, folder) });
 
     /// <summary>Which bundled extensions <paramref name="php"/> loads; null, after a notice, when that can't be read.</summary>
     public async Task<PhpExtensionSettings?> ReadPhpExtensionsAsync(InstalledRuntime php)

@@ -95,6 +95,11 @@
 - **以指定版本開啟終端機** ✅（`RuntimeTerminal`）：只影響那個終端機，不變更任何環境變數。沿用 `Shell.OpenPowerShell`，可選擇起始資料夾。
   - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
   - PHP：有 `cli` 資料夾（Scoop 的套件，或 KuraTako 為其他建置啟用了擴充）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。
+- **專案終端機** ✅（`ProjectVersions`、`VersionRange`）：選擇專案資料夾後，依專案指定的版本開啟終端機，同樣只影響那個終端機。不做 fnm `--use-on-cd` 那種切換資料夾時自動換版本的常駐 shell hook。
+  - 讀取的檔案：Node.js 依序讀 `.nvmrc`、`.node-version`、`package.json` 的 `engines.node`；PHP 依序讀 `.php-version`（Symfony CLI 使用）、`composer.json` 的 `require.php`。從選定的資料夾往上層找，第一個寫了版本的檔案為準；沒有 `engines` 的 `package.json`、無法解析的 JSON 都不算。
+  - 語法：`engines.node` 是 npm 的 semver 範圍，`require.php` 是 Composer 的版本限制，兩者對同樣的寫法有不同解讀：Composer 不帶運算子的 `8.1` 只代表 8.1.0，`~8.1` 是 8.1 以上、9 以下；npm 的 `8.1` 是任何 8.1.x，`~8.1` 是 8.1.x。版本檔案中的版本照 nvm 的意思，`22` 是任何 22.x。nvm 的 `node` 是最新版，`lts/*` 是偶數主版本，`lts/iron` 等代號對到主版本；`system`、`lts/-1` 等要看 nvm 自己裝了什麼的別名無法判斷。
+  - 選擇：目前的預設版本符合時用預設版本，避免不必要的切換；否則用符合的版本中最新的。專案沒有指定的執行環境不加入 PATH，沿用預設版本。沒有安裝符合的版本或無法判斷時，仍然開啟終端機（使用預設版本），終端機以黃字、KuraTako 以警告橫幅說明。
+  - 版本中心「PHP 與 Node.js」分頁上方列出最近開啟的 5 個專案資料夾，通知區域選單也有「專案終端機」可直接開啟。
 - **切換預設版本** ✅（新開的終端機使用的版本，`RuntimeDefaults`）：取代 Laragon 的核心功能。
   - 做法：KuraTako 管理的 junction。`<資料根目錄>\runtimes\<php|node>\current` 指向選定的版本，第一次設定時（先以對話框說明）加到使用者 PATH 最前面；Node.js 另加 `current\bin`，Scoop 版 Node.js 的 npm 全域套件指令在那裡。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。沒有採用 `scoop reset <套件>`：它只支援 Scoop 套件，切換後也要重開終端機。
   - Scoop 套件的 junction 指向它的 `current`，而不是版本資料夾，`scoop update` 後仍然有效。junction 以 `FSCTL_SET_REPARSE_POINT` 建立（`Platform/UserEnvironment.cs`）：symbolic link 需要系統管理員權限或開發人員模式，junction 不用；只能指向本機資料夾。
