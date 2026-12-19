@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### 新增
 - 通知區域（工作列右下角）圖示：按一下開啟視窗；右鍵選單可看執行中數量、啟動／停止／重新啟動各實例、複製連線網址、全部啟動／全部停止，並可開啟版本中心與設定。選單跟隨系統深淺色
 - 關閉視窗時縮到通知區域，資料庫繼續執行（可在設定關閉）；第一次會以通知說明。視窗隱藏時，資料庫異常結束、錯誤與 Scoop 作業完成都會以通知告知
@@ -61,5 +63,6 @@
 - 協定與資料安全邊界：修正 BSON 解析整數溢位、巢狀越界讀取、日期超出範圍、字串缺少 NUL 結尾與無上限遞迴堆疊溢位，以及 OP_MSG 檔頭長度校驗；修正 RESP Bulk 字串長度溢位與結尾 CRLF 檢查
 - 行程與檔案安全邊界：修正 `StartAsync` 取消時洩漏子行程與併發啟動競態、修正 `InstanceRepository.LoadInstances` 因非標準 GUID 資料夾別名重複載入實例、修正 `AnsiText.Strip` 依 ECMA-48 處理非英文字母終止碼、修正 `ScoopCli.SummarizeFailure` 受 PowerShell CLIXML 干擾、修正 MySQL／MariaDB 設定檔路徑雙引號跳脫與 Unicode 換行／控制字元過濾、修正 `BinaryScanner.ScanAsync` 路徑未正規化導致重複項目
 
-[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Nero03026/KuraTako-Windows/releases/tag/v0.1.0
