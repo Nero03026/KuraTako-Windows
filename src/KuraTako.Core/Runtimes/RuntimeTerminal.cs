@@ -46,8 +46,9 @@ public static class RuntimeTerminal
     }
 
     /// <summary>
-    /// For PHP: the folders Scoop's packages keep php.ini and conf.d in (<c>cli</c>, linked to the persisted copy),
-    /// or null for a build that reads php.ini next to php.exe (the official ZIP, Laragon).
+    /// For PHP: the folders Scoop's packages keep php.ini and conf.d in (<c>cli</c>, linked to the persisted copy), which
+    /// is also where <see cref="PhpExtensions"/> writes KuraTako's ini file for other builds. Null for a build that only
+    /// reads the php.ini next to php.exe (the official ZIP, Laragon).
     /// </summary>
     public static string? PhpIniScanDirectory(InstalledRuntime php)
     {

@@ -1,5 +1,6 @@
 using KuraTako.Core.Binaries;
 using KuraTako.Core.Models;
+using KuraTako.Core.Runtimes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -155,7 +156,7 @@ public static class RuntimeDefaultDialog
                 (type == RuntimeType.Node ? "這個資料夾指向你選的版本；其中的 bin 放 Scoop 版 Node.js 的 npm 全域套件指令。" : "這個資料夾指向你選的版本。")),
         ]);
         if (type == RuntimeType.Php)
-            details.Children.Add(Ui.Bullet("PHP_INI_SCAN_DIR", "設為這個資料夾的 cli 設定資料夾：Scoop 的 PHP 把 php.ini 放在那裡，其他 PHP 讀自己資料夾中的 php.ini。"));
+            details.Children.Add(Ui.Bullet("PHP_INI_SCAN_DIR", "設為這個資料夾的 cli 設定資料夾：Scoop 的 PHP 把 php.ini 放在那裡，KuraTako 啟用的擴充也寫在那裡；其他 PHP 另外讀自己資料夾中的 php.ini。"));
 
         var content = Ui.Stack(spacing: 16, children: [
             new TextBlock { Text = "第一次設定預設版本時，KuraTako 會變更目前使用者的環境變數，之後切換版本都不用再改：", TextWrapping = TextWrapping.Wrap },
@@ -174,6 +175,97 @@ public static class RuntimeDefaultDialog
             PrimaryButtonText = "設為預設", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
         });
         return result == ContentDialogResult.Primary;
+    }
+}
+
+/// <summary>Which bundled extensions a PHP version loads: KuraTako writes the chosen ones to its own ini file.</summary>
+public static class PhpExtensionsDialog
+{
+    /// <returns>The catalog names to enable, or null when cancelled.</returns>
+    public static async Task<IReadOnlySet<string>?> ShowAsync(XamlRoot xamlRoot, InstalledRuntime php, PhpExtensionSettings settings)
+    {
+        var caption = Ui.Resource<Style>("CaptionTextBlockStyle");
+        var boxes = new List<(CheckBox Box, PhpExtensionState State)>();
+
+        UIElement Option(PhpExtensionState state)
+        {
+            // Its purpose only matters while it can still be chosen.
+            var note = state.EnabledIn is { } file ? $"已在 {file} 啟用" : state.Available ? state.Extension.Purpose : "這個版本沒有附帶";
+            var text = Ui.Stack(spacing: 0, children: [
+                new TextBlock { Text = state.Extension.Name },
+                new TextBlock { Text = note, Style = caption, Opacity = 0.65, TextWrapping = TextWrapping.Wrap },
+            ]);
+            ToolTipService.SetToolTip(text, state.Extension.Purpose);
+            var box = new CheckBox
+            {
+                Content = text, IsChecked = state.Enabled, VerticalAlignment = VerticalAlignment.Top,
+                // Left to the file that enables it (a second line would warn on every run), or nothing to load.
+                IsEnabled = state.Available && state.EnabledIn is null,
+            };
+            AutomationProperties.SetName(box, state.Extension.Name);
+            boxes.Add((box, state));
+            return box;
+        }
+
+        Grid Group(PhpExtensionGroup group)
+        {
+            var grid = new Grid { ColumnSpacing = 12, RowSpacing = 4 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var states = settings.Extensions.Where(s => s.Extension.Group == group).ToList();
+            for (var i = 0; i < states.Count; i++)
+            {
+                if (i % 2 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var option = (FrameworkElement)Option(states[i]);
+                Grid.SetRow(option, i / 2);
+                Grid.SetColumn(option, i % 2);
+                grid.Children.Add(option);
+            }
+            return grid;
+        }
+
+        TextBlock Heading(string text) => new() { Text = text, Style = Ui.Resource<Style>("BodyStrongTextBlockStyle"), Margin = new Thickness(0, 4, 0, 0) };
+
+        var readers = php.PackageName is not null
+            ? "KuraTako 開啟的終端機、預設版本與 Scoop 的 PHP 都會載入"
+            : "KuraTako 開啟的終端機與預設版本會載入，其他程式（例如 Laragon 的終端機與網頁伺服器）不會";
+        var content = Ui.Stack(spacing: 10, children: [
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Text = $"勾選的擴充寫在 {settings.ConfigFile}，不會修改 php.ini。{readers}；之後執行的 php 指令就會套用。",
+            },
+        ]);
+        if (!settings.ExtensionDirectoryExists)
+            content.Children.Add(new InfoBar
+            {
+                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, Title = "找不到擴充資料夾",
+                Message = $"{settings.ExtensionDirectory} 不存在，所以無法啟用擴充。請檢查 php.ini 的 extension_dir。",
+            });
+        if (settings.Duplicates is { Count: > 0 } duplicates)
+            content.Children.Add(new InfoBar
+            {
+                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, Title = "重複啟用",
+                Message = $"{string.Join("、", duplicates.Select(d => $"{d.Extension.Name}（{d.EnabledIn}）"))} 也在 {PhpExtensions.FileName} 中啟用，" +
+                          "PHP 每次執行都會警告「Module already loaded」。按「儲存」會從 KuraTako 的檔案移除重複的項目。",
+            });
+        content.Children.Add(Heading("資料庫"));
+        content.Children.Add(Group(PhpExtensionGroup.Database));
+        content.Children.Add(Heading("常用"));
+        content.Children.Add(Group(PhpExtensionGroup.Common));
+        content.Children.Add(new TextBlock
+        {
+            Style = caption, Opacity = 0.65, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0),
+            Text = "Redis、MongoDB、Memcached 的 PHP 擴充是 PECL 套件，不隨 PHP 附帶，KuraTako 目前不提供。",
+        });
+
+        var result = await Dialogs.ShowAsync(new ContentDialog
+        {
+            XamlRoot = xamlRoot, Content = content, Title = $"{php.DisplayName} 的擴充",
+            PrimaryButtonText = "儲存", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
+        });
+        if (result != ContentDialogResult.Primary) return null;
+        return boxes.Where(b => b.Box.IsEnabled && b.Box.IsChecked == true).Select(b => b.State.Extension.Name).ToHashSet();
     }
 }
 
