@@ -68,10 +68,14 @@ public static class AppBrushes
     });
 }
 
-public enum ScoopJobState { Running, Succeeded, Failed, Canceled }
+public enum InstallJobState { Running, Succeeded, Failed, Canceled }
 
-/// <summary>One Scoop run shown in the Version Center: <paramref name="verb"/> is 安裝 or 移除.</summary>
-public sealed class ScoopJob(string subject, string verb) : ObservableObject
+/// <summary>
+/// Installing or removing a version in the background: with Scoop, or a download from the official site
+/// (<see cref="KuraTako.Core.Runtimes.RuntimeInstaller"/>). The Version Center shows it; one runs at a time.
+/// </summary>
+/// <param name="verb">安裝, 移除 or 下載.</param>
+public sealed class InstallJob(string subject, string verb) : ObservableObject
 {
     private const int MaxLines = 2000;
     private readonly CancellationTokenSource _cts = new();
@@ -79,25 +83,28 @@ public sealed class ScoopJob(string subject, string verb) : ObservableObject
     public string Subject { get; } = subject;
     public string Verb { get; } = verb;
     public ObservableCollection<LogLine> Output { get; } = [];
-    public bool IsRunning => State == ScoopJobState.Running;
+    public bool IsRunning => State == InstallJobState.Running;
     public bool IsDismissed { get; private set; }
     public CancellationToken CancellationToken => _cts.Token;
 
     public string Title => State switch
     {
-        ScoopJobState.Running => $"正在{Verb} {Subject}",
-        ScoopJobState.Succeeded => $"已{Verb} {Subject}",
-        ScoopJobState.Failed => $"無法{Verb} {Subject}",
+        InstallJobState.Running => $"正在{Verb} {Subject}",
+        InstallJobState.Succeeded => $"已{Verb} {Subject}",
+        InstallJobState.Failed => $"無法{Verb} {Subject}",
         _ => $"已取消{Verb} {Subject}",
     };
 
     public string Status { get; private set => Set(ref field, value); } = "準備中…";
 
-    public ScoopJobState State
+    /// <summary>How far along it is, 0 to 100, when that is known (a download); null shows the bar without a value.</summary>
+    public double? Percent { get; private set => Set(ref field, value); }
+
+    public InstallJobState State
     {
         get;
         private set { if (Set(ref field, value)) { OnPropertyChanged(nameof(IsRunning)); OnPropertyChanged(nameof(Title)); } }
-    } = ScoopJobState.Running;
+    } = InstallJobState.Running;
 
     public void Dismiss() => IsDismissed = !IsRunning;
     public void Cancel() { if (IsRunning) _cts.Cancel(); }
@@ -109,7 +116,10 @@ public sealed class ScoopJob(string subject, string verb) : ObservableObject
         if (IsRunning) Status = line.StartsWith(ScoopCli.StepPrefix, StringComparison.Ordinal) ? line[ScoopCli.StepPrefix.Length..] : line;
     }
 
-    public void Finish(ScoopJobState state, string status) { Status = status; State = state; }
+    /// <summary>The current step, without adding a log line (a download's progress).</summary>
+    public void Report(string status, double? percent) { if (!IsRunning) return; Status = status; Percent = percent; }
+
+    public void Finish(InstallJobState state, string status) { Status = status; State = state; }
 }
 
 public sealed class InstanceViewModel : ObservableObject

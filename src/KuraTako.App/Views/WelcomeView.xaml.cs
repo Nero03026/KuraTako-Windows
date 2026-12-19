@@ -26,7 +26,7 @@ public sealed partial class WelcomeView : UserControl
 
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppState.HasScannedBinaries) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled)) Render();
+        if (e.PropertyName is nameof(AppState.HasScannedBinaries) or nameof(AppState.IsJobRunning) or nameof(AppState.IsScoopInstalled)) Render();
     }
 
     private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => Render();
@@ -38,7 +38,7 @@ public sealed partial class WelcomeView : UserControl
 
         _step = _state.Instances.Count > 0 ? Step.PickInstance
             : _state.Binaries.Count > 0 ? Step.CreateInstance
-            : _state.IsScoopBusy ? Step.WatchInstall
+            : _state.IsJobRunning ? Step.WatchInstall
             : _state.IsScoopInstalled ? Step.InstallDatabase
             : Step.InstallScoop;
 
@@ -46,7 +46,7 @@ public sealed partial class WelcomeView : UserControl
         {
             Step.InstallScoop => ("先準備資料庫執行檔。KuraTako 可以透過 Scoop 幫你安裝，\n不需要系統管理員權限，也不需要 Docker。", "安裝 Scoop", "版本中心"),
             Step.InstallDatabase => ("Scoop 已就緒。到版本中心選擇要安裝的資料庫版本，\n安裝完成後就能建立實例。", "前往版本中心", (string?)null),
-            Step.WatchInstall => ("正在透過 Scoop 安裝，完成後就能建立第一個實例。", "查看安裝進度", (string?)null),
+            Step.WatchInstall => ($"{_state.Job?.Title}，可以在版本中心查看進度。", "查看進度", (string?)null),
             Step.CreateInstance => ("建立第一個資料庫實例。每個實例的資料、設定與日誌都獨立存放，\n不需要 Docker，也不需要系統管理員權限。", "新增實例", "版本中心"),
             _ => ("從左側選擇一個實例，查看連線資訊與即時日誌。", "新增實例", "版本中心"),
         };

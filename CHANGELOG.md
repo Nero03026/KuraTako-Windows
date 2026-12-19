@@ -9,6 +9,10 @@
 
 ### 新增
 - 專案終端機：選擇專案資料夾，依 `.nvmrc`、`.node-version`、`package.json` 的 `engines.node`、`.php-version` 與 `composer.json` 的 `require.php` 自動選擇 PHP 與 Node.js 版本，開啟只影響那個終端機的 PowerShell。沒有安裝符合的版本時仍會開啟並以預設版本代替，同時提示。最近開啟的專案列在版本中心與通知區域選單
+- 從官方網站下載 PHP 與 Node.js：版本中心的「從官方網站下載…」列出 windows.php.net 與 nodejs.org 的版本（PHP 可選 TS／NTS；Node.js 標示 LTS，可輸入版本篩選），確認與官方公布的 SHA-256 相符後放在 KuraTako 的資料夾。不需要 Scoop，也不變更環境變數；PHP 會一併啟用連線資料庫與 Composer 需要的擴充
+
+### 修正
+- Scoop 作業完成時若正好在重新掃描，剛安裝的版本不會出現在版本中心：現在掃描結束後會再掃描一次
 
 ## [0.2.0] - 2026-12-19
 

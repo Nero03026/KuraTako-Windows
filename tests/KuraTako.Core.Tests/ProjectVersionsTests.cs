@@ -61,6 +61,7 @@ public class ProjectVersionsTests
     [Theory]
     [InlineData("lts/*", "20.18.0 22.11.0 24.0.0", "21.0.0 23.1.0")]
     [InlineData("lts/iron", "20.18.0", "22.11.0")]
+    [InlineData("lts/Lithium", "26.15.1", "24.24.0 27.0.0")]
     [InlineData("LTS/Jod", "22.11.0", "20.18.0")]
     [InlineData("node", "18.0.0 23.0.0", "")]
     [InlineData("v18.20.4", "18.20.4", "18.20.5")]
