@@ -53,10 +53,10 @@ public sealed partial class MainWindow : Window
 
         _state.Instances.CollectionChanged += (_, _) => { RebuildInstanceItems(); UpdateSummary(); };
         _state.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(AppState.RunningCount)) UpdateSummary(); };
-        _state.Notified += (msg, err) =>
+        _state.Notified += (msg, kind) =>
         {
-            ShowBanner("", msg, err);
-            if (err && !AppWindow.IsVisible) Tray?.ShowNotification("發生錯誤", msg);
+            ShowBanner("", msg, kind);
+            if (kind == NoticeKind.Error && !AppWindow.IsVisible) Tray?.ShowNotification("發生錯誤", msg);
         };
         _state.ScoopJobFinished += OnScoopJobFinished;
         AppWindow.Closing += OnClosing;
@@ -190,15 +190,20 @@ public sealed partial class MainWindow : Window
         if (!AppWindow.IsVisible) Tray?.ShowNotification(job.Title, job.Status);
         if (ContentHost.Content is VersionCenterView) return;
         var failed = job.State == ScoopJobState.Failed;
-        ShowBanner(job.Title, job.Status, failed);
+        ShowBanner(job.Title, job.Status, failed ? NoticeKind.Error : NoticeKind.Success);
         if (failed) { var b = new Button { Content = $"查看{job.Verb}過程" }; b.Click += (_, _) => ShowVersionCenter(); Banner.ActionButton = b; }
     }
 
     private void ShowContent(UIElement? view) { ContentHost.Content = view ?? new WelcomeView(_state, this); Banner.IsOpen = false; }
 
-    private void ShowBanner(string title, string message, bool isError)
+    private void ShowBanner(string title, string message, NoticeKind kind)
     {
-        Banner.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+        Banner.Severity = kind switch
+        {
+            NoticeKind.Error => InfoBarSeverity.Error,
+            NoticeKind.Warning => InfoBarSeverity.Warning,
+            _ => InfoBarSeverity.Success,
+        };
         Banner.Title = title; Banner.Message = message; Banner.ActionButton = null; Banner.IsOpen = true;
     }
 

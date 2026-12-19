@@ -63,27 +63,46 @@ public static class RuntimeTerminal
     /// </summary>
     /// <exception cref="InvalidOperationException">A folder to put on PATH has a ';' in its name: PATH can't hold it
     /// (PowerShell finds no command in a quoted entry).</exception>
-    public static string Script(InstalledRuntime runtime, string workingDirectory)
+    public static string Script(InstalledRuntime runtime, string workingDirectory) =>
+        Script([runtime], workingDirectory, [($"這個終端機使用 {runtime.DisplayName}：{runtime.ExecutablePath}", false)]);
+
+    /// <summary>
+    /// The script for a terminal opened in a project (<see cref="ProjectVersions"/>): the versions it asks for go first
+    /// on PATH, and a runtime it doesn't ask for is left to the default. Each runtime's line says what it uses and why,
+    /// in yellow when the project asks for a version that isn't installed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">As for <see cref="Script(InstalledRuntime, string)"/>.</exception>
+    public static string ProjectScript(IReadOnlyList<ProjectRuntime> plan, string workingDirectory)
     {
-        var entries = PathEntries(runtime);
+        var chosen = plan.Where(p => p.Chosen is not null).Select(p => p.Chosen!).ToList();
+        var lines = plan.Select(p => (p.Chosen is { } c ? $"{p.Describe()}：{c.ExecutablePath}" : p.Describe(), p.Unmet)).ToList();
+        return Script(chosen, workingDirectory, lines);
+    }
+
+    private static string Script(IReadOnlyList<InstalledRuntime> runtimes, string workingDirectory, IReadOnlyList<(string Text, bool Warning)> lines)
+    {
+        var entries = runtimes.SelectMany(PathEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (entries.FirstOrDefault(e => e.Contains(';')) is { } bad)
             throw new InvalidOperationException($"「{bad}」的路徑含有分號（;），無法加入 PATH。請把這個版本移到名稱沒有分號的資料夾。");
-        var path = string.Concat(entries.Select(e => e + ";"));
         var script = new StringBuilder();
-        script.Append($"$env:PATH = {SafeFormat.PowerShellQuote(path)} + $env:PATH; ");
-        if (runtime.Runtime == RuntimeType.Php)
+        if (entries.Count > 0)
+            script.Append($"$env:PATH = {SafeFormat.PowerShellQuote(string.Concat(entries.Select(e => e + ";")))} + $env:PATH; ");
+        if (runtimes.FirstOrDefault(r => r.Runtime == RuntimeType.Php) is { } php)
         {
-            script.Append(PhpIniScanDirectory(runtime) is { } scan
+            script.Append(PhpIniScanDirectory(php) is { } scan
                 ? $"$env:PHP_INI_SCAN_DIR = {SafeFormat.PowerShellQuote(scan)}; "
                 : "Remove-Item Env:PHP_INI_SCAN_DIR -ErrorAction Ignore; ");
             script.Append("Remove-Item Env:PHPRC -ErrorAction Ignore; ");
         }
-        script.Append($"Set-Location -LiteralPath {SafeFormat.PowerShellQuote(workingDirectory)}; ");
-        script.Append($"Write-Host {SafeFormat.PowerShellQuote($"這個終端機使用 {runtime.DisplayName}：{runtime.ExecutablePath}")}");
+        script.Append($"Set-Location -LiteralPath {SafeFormat.PowerShellQuote(workingDirectory)}");
+        foreach (var (text, warning) in lines)
+            script.Append($"; Write-Host {SafeFormat.PowerShellQuote(text)}{(warning ? " -ForegroundColor Yellow" : string.Empty)}");
         return script.ToString();
     }
 
     public static string WindowTitle(InstalledRuntime runtime) => $"KuraTako · {runtime.DisplayName}";
+
+    public static string ProjectWindowTitle(string folder) => $"KuraTako · {RecentProjects.Name(folder)}";
 
     private static string ExpandNpmVariables(string value)
     {

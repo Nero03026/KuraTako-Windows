@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### 新增
+- 專案終端機：選擇專案資料夾，依 `.nvmrc`、`.node-version`、`package.json` 的 `engines.node`、`.php-version` 與 `composer.json` 的 `require.php` 自動選擇 PHP 與 Node.js 版本，開啟只影響那個終端機的 PowerShell。沒有安裝符合的版本時仍會開啟並以預設版本代替，同時提示。最近開啟的專案列在版本中心與通知區域選單
+
 ## [0.2.0] - 2026-12-19
 
 ### 新增
