@@ -207,6 +207,43 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         junctions.Delete(LinkDirectory(runtime));
     }
 
+    /// <summary>
+    /// The runtimes whose default junction points into <paramref name="directory"/>, about to be removed: set as the
+    /// default, or left behind when something else took KuraTako's folder off PATH.
+    /// </summary>
+    public IReadOnlyList<RuntimeType> LinkedInto(string directory) =>
+        Enum.GetValues<RuntimeType>().Where(r => junctions.Target(LinkDirectory(r)) is { } target && IsSameOrInside(target, directory)).ToList();
+
+    /// <summary>
+    /// After <paramref name="directory"/> is gone (Scoop removed): takes the user PATH entries inside it out, and
+    /// PHP_INI_SCAN_DIR when it names only folders inside it. Scoop's own uninstaller leaves some of its PATH entries
+    /// behind. Returns whether anything changed.
+    /// </summary>
+    public bool RemoveVariablesInside(string directory)
+    {
+        var changed = false;
+        var path = environment.GetUser(PathVariable);
+        var without = WithoutEntriesInside(path, directory, environment.Expand);
+        if (without != path) { environment.SetUser(PathVariable, without); changed = true; }
+        if (environment.GetUser(IniScanVariable) is { } ini && SplitPath(ini).ToList() is { Count: > 0 } parts &&
+            parts.All(p => IsSameOrInside(environment.Expand(p).Trim().Trim('"'), directory)))
+        {
+            environment.SetUser(IniScanVariable, null);
+            changed = true;
+        }
+        if (changed) environment.Broadcast();
+        return changed;
+    }
+
+    /// <summary>PATH without the entries in <paramref name="directory"/> or below it; the rest kept as written. Null when nothing is left.</summary>
+    public static string? WithoutEntriesInside(string? path, string directory, Func<string, string> expand)
+    {
+        bool Inside(string entry) => IsSameOrInside(expand(entry).Trim().Trim('"'), directory);
+        if (string.IsNullOrWhiteSpace(path) || !SplitPath(path).Any(Inside)) return path;
+        var rest = string.Join(';', SplitPath(path).Where(e => !Inside(e)));
+        return rest.Length == 0 ? null : rest;
+    }
+
     private bool Apply(RuntimeType runtime)
     {
         var changed = false;

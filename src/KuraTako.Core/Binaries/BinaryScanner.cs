@@ -84,7 +84,8 @@ public sealed partial class BinaryScanner(StoragePaths paths)
     {
         var global = Environment.GetEnvironmentVariable("SCOOP_GLOBAL") is { Length: > 0 } g
             ? g : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop");
-        return new[] { ScoopCli.UserRoot(), global }.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // A Scoop removed with its persisted data kept leaves only persist: nothing to scan.
+        return new[] { ScoopCli.UserRoot(), global }.Where(r => Directory.Exists(Path.Combine(r, "apps"))).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     public async Task<List<InstalledBinary>> ScanAsync(IReadOnlyList<string> scoopRoots, IReadOnlyList<string> customDirectories, CancellationToken ct = default)

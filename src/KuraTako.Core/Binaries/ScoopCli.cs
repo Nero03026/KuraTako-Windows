@@ -25,6 +25,17 @@ public static class ScoopCli
     public static bool IsInstalled(string root, ScoopPackage package) => IsInstalled(root, package.Name);
     public static bool IsInstalled(string root, string package) => ManifestPath(Path.Combine(root, "apps", package, "current")) is not null;
 
+    /// <summary>The apps in the Scoop at <paramref name="root"/>, Scoop itself left out, installed or not finished: what removing Scoop removes.</summary>
+    public static IReadOnlyList<string> Apps(string root)
+    {
+        try
+        {
+            return Directory.EnumerateDirectories(Path.Combine(root, "apps")).Select(Path.GetFileName).OfType<string>()
+                .Where(n => !string.Equals(n, "scoop", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
     /// <summary>
     /// What Scoop calls a failed installation: the app folder exists, but the install never finished (no manifest
     /// in <c>current</c>, see <see cref="ManifestPath"/>). Scoop ignores it until the next <c>scoop install</c> of
@@ -109,6 +120,47 @@ public static class ScoopCli
             exit $LASTEXITCODE
             """);
     }
+
+    /// <summary>
+    /// <c>scoop uninstall scoop</c>: Scoop, every package it installed, its shims and, with <paramref name="purge"/>
+    /// (<c>-p</c>), the data the packages persist. The caller has ended the programs running from <paramref name="root"/>
+    /// (a running program can't be deleted, and Scoop then stops half-way).
+    /// </summary>
+    /// <remarks>
+    /// Scoop marks the links it makes (each app's <c>current</c>, and the links into <c>persist</c>) read-only, and its
+    /// own uninstaller then fails on them with "Access denied" (on 7-Zip's <c>Codecs</c> link, for one) and leaves Scoop
+    /// half removed. So the links go first: only the links themselves, never what they point at, so persisted data
+    /// stays. Scoop asks "Are you sure? (yN)" with Read-Host, which can't read anything here; the function answers it.
+    /// </remarks>
+    public static CommandSpec UninstallScoop(string root, bool purge, string powerShell) => Script(root, powerShell, $$"""
+        {{Preamble}}
+        $ErrorActionPreference = 'Continue'
+        $root = {{Quote(root)}}
+        $scoop = {{Quote(ScriptPath(root))}}
+        Write-Output {{Step("解除 Scoop 設為唯讀的連結…")}}
+        $attrib = Join-Path $env:SystemRoot 'System32\attrib.exe'
+        function Remove-ScoopLink($item) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                & $attrib -R /L $item.FullName | Out-Null
+                try { if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName) } else { [IO.File]::Delete($item.FullName) } }
+                catch { Write-Output ('WARN ' + $_.Exception.Message) }
+            } elseif ($item.PSIsContainer) {
+                foreach ($child in @(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) { Remove-ScoopLink $child }
+            }
+        }
+        # Scoop itself runs from apps\scoop: left to its uninstaller.
+        foreach ($app in @(Get-ChildItem -LiteralPath (Join-Path $root 'apps') -Force -ErrorAction SilentlyContinue)) {
+            if ($app.Name -ne 'scoop') { Remove-ScoopLink $app }
+        }
+        function global:Read-Host { 'y' }
+        Write-Output {{Step(purge ? "移除 Scoop、它安裝的所有套件與保存的資料…" : "移除 Scoop 與它安裝的所有套件…")}}
+        & $scoop uninstall scoop{{(purge ? " -p" : string.Empty)}} *>&1 | Write-PlainLine
+        if (Test-Path -LiteralPath (Join-Path $root 'apps')) {
+            Write-Output {{Quote($"ERROR Scoop 沒有完全移除，通常是有檔案仍在使用中。請結束使用這些檔案的程式（或重新開機）後再移除一次；也可以直接刪除這個資料夾：{root}")}}
+            exit 1
+        }
+        exit 0
+        """);
 
     /// <summary>
     /// Letters, digits, '.', '_' and '-', not starting with a punctuation mark (Scoop would read a leading '-' as an

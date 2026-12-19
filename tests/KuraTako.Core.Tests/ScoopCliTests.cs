@@ -57,6 +57,34 @@ public class ScoopCliTests
     }
 
     [Fact]
+    public void UninstallScoopUnlinksFirstAndAnswersForTheUser()
+    {
+        var root = "C:\\Users\\O'Brien\\scoop";
+        var keep = ScoopCli.DecodeScript(ScoopCli.UninstallScoop(root, purge: false, "powershell.exe"));
+        Assert.Contains("$root = 'C:\\Users\\O''Brien\\scoop'", keep);
+        Assert.Contains("$scoop = 'C:\\Users\\O''Brien\\scoop\\apps\\scoop\\current\\bin\\scoop.ps1'", keep);
+        // The read-only links go before Scoop's own uninstaller runs, and only the links themselves.
+        Assert.True(keep.IndexOf("Remove-ScoopLink $app", StringComparison.Ordinal) < keep.IndexOf("& $scoop uninstall scoop", StringComparison.Ordinal));
+        Assert.Contains("[IO.Directory]::Delete($item.FullName)", keep);
+        Assert.DoesNotContain("-Recurse", keep);
+        Assert.Contains("function global:Read-Host { 'y' }", keep);
+        Assert.Contains("& $scoop uninstall scoop *>&1 | Write-PlainLine", keep);
+        Assert.Contains("exit 1", keep);
+
+        var purge = ScoopCli.DecodeScript(ScoopCli.UninstallScoop(root, purge: true, "powershell.exe"));
+        Assert.Contains("& $scoop uninstall scoop -p *>&1 | Write-PlainLine", purge);
+    }
+
+    [Fact]
+    public void ListsTheAppsRemovingScoopTakes()
+    {
+        var root = TestData.TempDirectory();
+        Assert.Empty(ScoopCli.Apps(root));
+        foreach (var app in new[] { "scoop", "php83", "7zip", "Git" }) Directory.CreateDirectory(Path.Combine(root, "apps", app));
+        Assert.Equal(["7zip", "Git", "php83"], ScoopCli.Apps(root));
+    }
+
+    [Fact]
     public void MainBucketPackagesInstallDirectly()
     {
         var script = ScoopCli.DecodeScript(ScoopCli.InstallPackage("C:\\scoop", Package("mariadb"), "powershell.exe"));
