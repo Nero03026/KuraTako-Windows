@@ -345,10 +345,24 @@ public sealed partial class VersionCenterView : UserControl
             makeDefault.Click += async (_, _) => await SetDefaultAsync(runtime);
             actions.Children.Add(makeDefault);
         }
+        if (runtime.Runtime == RuntimeType.Php)
+        {
+            var extensions = Ui.IconButton("\uEA86", "PHP 擴充", async (_, _) => await EditPhpExtensionsAsync(runtime));
+            ToolTipService.SetToolTip(extensions, "啟用 pdo_mysql 等 PHP 附帶的擴充");
+            AutomationProperties.SetName(extensions, $"{runtime.DisplayName} 的擴充");
+            actions.Children.Add(extensions);
+        }
         actions.Children.Add(Ui.IconButton("\uE838", "開啟資料夾", (_, _) => Shell.OpenFolder(runtime.RootDirectory)));
         if (_state.RemovalFor(runtime) is { } removal)
             actions.Children.Add(RemoveButton(removal, runtime.DisplayName, () => _state.RemoveRuntimeAsync(runtime), runtime: true));
         return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
+    }
+
+    private async Task EditPhpExtensionsAsync(InstalledRuntime php)
+    {
+        if (await _state.ReadPhpExtensionsAsync(php) is not { } settings) return;
+        if (await PhpExtensionsDialog.ShowAsync(XamlRoot, php, settings) is { } chosen)
+            await _state.SavePhpExtensionsAsync(php, settings, chosen);
     }
 
     private Button RemoveButton(BinaryRemoval removal, string label, Func<Task> remove, bool runtime)
