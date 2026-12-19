@@ -54,7 +54,7 @@ public sealed partial class VersionCenterView : UserControl
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(AppState.IsScanning) or nameof(AppState.ScoopRoots) or nameof(AppState.IsScoopBusy) or nameof(AppState.IsScoopInstalled) or nameof(AppState.IsVcRuntimeMissing)
-            or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault)) Render();
+            or nameof(AppState.DefaultStatuses) or nameof(AppState.IsChangingDefault) or nameof(AppState.Settings)) Render();
         if (e.PropertyName == nameof(AppState.ScoopJob)) AttachJob();
     }
 
@@ -74,8 +74,56 @@ public sealed partial class VersionCenterView : UserControl
             ? "本機的 PHP 與 Node.js 版本。「開啟終端機」只讓那個終端機使用選定的版本，不會變更 PATH 等環境變數。"
             : "本機的資料庫執行檔，可供多個實例共用；仍有實例使用的版本無法移除。";
         EngineList.Children.Clear();
-        if (ShowsRuntimes) foreach (var runtime in Enum.GetValues<RuntimeType>()) EngineList.Children.Add(BuildRuntimeCard(runtime));
+        if (ShowsRuntimes)
+        {
+            EngineList.Children.Add(BuildProjectCard());
+            foreach (var runtime in Enum.GetValues<RuntimeType>()) EngineList.Children.Add(BuildRuntimeCard(runtime));
+        }
         else foreach (var engine in Enum.GetValues<DatabaseEngineType>()) EngineList.Children.Add(BuildEngineCard(engine));
+    }
+
+    /// <summary>Terminals for a project folder, with the versions its files ask for (<see cref="ProjectVersions"/>).</summary>
+    private Border BuildProjectCard()
+    {
+        var pick = new Button { Content = "選擇專案資料夾…" };
+        ToolTipService.SetToolTip(pick, "選擇專案資料夾，以專案指定的 PHP 與 Node.js 版本開啟終端機");
+        pick.Click += async (_, _) =>
+        {
+            var result = await new Microsoft.Windows.Storage.Pickers.FolderPicker(_window.AppWindow.Id).PickSingleFolderAsync();
+            if (result is not null) await _state.OpenProjectTerminalAsync(result.Path);
+        };
+        var header = Ui.TwoCol(
+            Ui.Stack(spacing: 4, children: [
+                new TextBlock { Text = "專案終端機", Style = Ui.Resource<Style>("SubtitleTextBlockStyle") },
+                new TextBlock
+                {
+                    Text = "依專案的 .nvmrc、.node-version、package.json 的 engines.node、.php-version 與 composer.json 的 require.php 選擇版本，" +
+                           "找不到時往上層資料夾找；專案沒有指定的，使用預設版本。",
+                    TextWrapping = TextWrapping.Wrap, Opacity = 0.75,
+                },
+            ]),
+            pick, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 12);
+
+        var stack = Ui.Stack(spacing: 6, children: [header]);
+        foreach (var folder in _state.Settings.RecentProjectFolders) stack.Children.Add(BuildRecentProjectRow(folder));
+        return Ui.Card(stack);
+    }
+
+    private Grid BuildRecentProjectRow(string folder)
+    {
+        var name = RecentProjects.Name(folder);
+        var info = Ui.Stack(spacing: 2, children: [
+            new TextBlock { Text = name, Style = Ui.Resource<Style>("BodyStrongTextBlockStyle") },
+            new TextBlock { Text = folder, Style = Ui.Resource<Style>("CaptionTextBlockStyle"), Opacity = 0.65, IsTextSelectionEnabled = true, TextTrimming = TextTrimming.CharacterEllipsis },
+        ]);
+        var open = new Button { Content = "開啟終端機" };
+        ToolTipService.SetToolTip(open, "以這個專案指定的版本開啟終端機");
+        AutomationProperties.SetName(open, $"在 {name} 開啟終端機");
+        open.Click += async (_, _) => await _state.OpenProjectTerminalAsync(folder);
+        var forget = Ui.IconButton("\uE711", "從最近的專案移除（不會刪除檔案）", (_, _) => _state.ForgetRecentProject(folder));
+        AutomationProperties.SetName(forget, $"從最近的專案移除 {name}");
+        var actions = Ui.Stack(Orientation.Horizontal, 6, VerticalAlignment.Center, open, forget);
+        return Ui.TwoCol(info, actions, new GridLength(1, GridUnitType.Star), GridLength.Auto, spacing: 8, padding: new Thickness(20, 4, 0, 4));
     }
 
     private void RenderScoopInfo()
