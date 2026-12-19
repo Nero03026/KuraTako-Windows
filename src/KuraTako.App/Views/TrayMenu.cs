@@ -38,7 +38,16 @@ internal static class TrayMenu
         // Like Laragon's menu: which PHP / Node.js new terminals use, and switching it.
         var runtimes = Enum.GetValues<RuntimeType>().Where(r => state.Runtimes.Any(x => x.Runtime == r)).ToList();
         foreach (var runtime in runtimes) items.Add(RuntimeMenu(state, window, runtime));
-        if (runtimes.Count > 0) items.Add(TrayMenuItem.Separator);
+        if (state.Settings.RecentProjectFolders is { Count: > 0 } projects)
+        {
+            items.Add(new TrayMenuItem("專案終端機", Children:
+            [
+                .. projects.Select(folder => new TrayMenuItem($"{RecentProjects.Name(folder)}\t{folder}", () => _ = state.OpenProjectTerminalAsync(folder))),
+                TrayMenuItem.Separator,
+                new("選擇其他資料夾…", () => { window.ShowAndActivate(); window.ShowRuntimeVersions(); }),
+            ]));
+        }
+        if (runtimes.Count > 0 || state.Settings.RecentProjectFolders.Count > 0) items.Add(TrayMenuItem.Separator);
 
         items.AddRange(
         [
