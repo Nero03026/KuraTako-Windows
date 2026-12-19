@@ -116,6 +116,10 @@
   - 其他 ini 檔（`php.exe` 旁的 `php-cli.ini` 或 `php.ini`、`cli`、`cli\conf.d`）已啟用的擴充不再寫入：同一個擴充載入兩次，PHP 每次執行都會警告「Module already loaded」。之後才在 `php.ini` 啟用而重複的，對話框會提示，儲存時移除。
   - 擴充以 DLL 名稱寫入（`extension=php_pdo_mysql.dll`）：PHP 7.2 起才接受只寫名稱。`gd` 在 PHP 8 以前是 `php_gd2.dll`。沒有其他 ini 設定 `extension_dir` 時（官方 ZIP 沒有 `php.ini`），另寫 `extension_dir = "ext"`：PHP 內建的預設是 `C:\php\ext`，相對路徑則從 `php.exe` 的資料夾找起（開發機實測）。
   - Redis、MongoDB、Memcached 的擴充是 PECL 套件，要對應 PHP 版本、TS／NTS 與編譯器版本，暫不處理。
+- **Composer** ✅：不需要另外處理。Scoop 的 `composer`（`composer.ps1`）、官方安裝程式 Composer-Setup 與 Laragon 的 `composer.bat` 都只是以 PATH 上的 `php` 執行 `composer.phar`，所以和 `php` 指令用同一個版本：預設版本、「開啟終端機」與專案終端機選的版本都適用，切換預設版本後也跟著換（開發機實測）。
+  - 系統 PATH 中的 PHP 優先時，Composer 也會用它，版本中心已有提示。
+  - Composer 需要 `openssl` 擴充：Scoop 與官方 ZIP 的 PHP 預設沒有啟用，`composer install` 會失敗，要先在「PHP 擴充」勾選。
+  - Scoop 安裝 `composer` 時把 `persist\composer\home\vendor\bin` 加到使用者 PATH 最前面。裡面沒有 `php`，不影響預設版本，也不會觸發「恢復」提示（只看排在前面的 `php`）。
 - **VC++ 可轉散發套件** ✅：PHP 需要 VC++ runtime。它的安裝程式是 MSI（Scoop 的 `extras/vcredist2022`），需要系統管理員權限，所以 KuraTako 不代裝，只偵測並提供指引。執行 `php -v` 偵測版本時，若缺少 DLL，Windows 會跳出系統錯誤對話框（`0xC0000135`）：所以 KuraTako 只讀 PE 版本資訊。`System32\vcruntime140.dll` 不存在時，PHP 卡片顯示警告與 Microsoft 下載頁面的連結。❓ 版本太舊時的處理方式。
 - **ARM64** ✅：Node.js 有原生 arm64 建置；PHP 只有 x64／x86，在 ARM64 的 Windows 11 上以 x64 模擬執行。版本中心從 PE 標頭讀出架構，與 Windows 不同時標示出來。
 - **從 Laragon 搬遷** 🔲：「新增資料夾」已可加入 Laragon 的 PHP、Node.js 版本資料夾。
