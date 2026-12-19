@@ -13,7 +13,8 @@ zhtw.RemoveScoopOption=移除 Scoop 與以 Scoop 安裝的所有程式
 zhtw.RemoveScoopDetail=位置：%1%n%2%n包括 KuraTako 以外的軟體。如果還有其他用途需要 Scoop，請不要勾選。
 zhtw.PurgeScoopOption=一併刪除各程式的保留資料（persist 資料夾）
 zhtw.PurgeScoopDetail=例如 PHP 的 php.ini 與 Scoop 版資料庫的預設資料。KuraTako 的資料庫實例不在這裡。
-zhtw.DataBusy=下列程式仍在使用 KuraTako 的資料目錄，要先結束才能刪除：%n%n%1%n請結束這些程式後按「重試」；按「取消」則保留資料目錄。
+zhtw.DataBusy=下列程式仍在使用 KuraTako 的資料目錄（例如仍在執行的資料庫，或以預設 PHP、Node.js 執行的開發伺服器）：%n%n%1%n要結束這些程式並刪除資料目錄嗎？選「否」則保留資料目錄。
+zhtw.DataBusyManual=下列程式無法自動結束（例如以系統管理員身分執行）：%n%n%1%n請在工作管理員結束這些程式後按「重試」；按「取消」則保留資料目錄。
 zhtw.DataRemovalFailed=KuraTako 的資料目錄沒有完全刪除，通常是有檔案仍在使用中。%n%n請重新開機後手動刪除這個資料夾：%n%1
 
 #ifndef EnvironmentKey
@@ -197,17 +198,47 @@ begin
   end;
 end;
 
-// "mysqld.exe（PID 1234）" for every process started from Folder or naming it on its command line (a database
-// server from Scoop whose data lives in an instance folder), one per line; empty when there is none or Windows
-// can't be asked.
-function ProcessesUsing(const Folder: String): String;
+// " Port 8000, 5173" for the TCP ports the process listens on, empty for none or when Windows can't be asked.
+function ListeningPorts(Service: Variant; const Id: Integer): String;
 var
-  Locator, Service, Processes, Process: Variant;
+  Connections, Connection: Variant;
+  Number: Integer;
+  I: Integer;
+  Port: String;
+begin
+  Result := '';
+  try
+    Connections := Service.ExecQuery('SELECT LocalPort FROM MSFT_NetTCPConnection WHERE State = 2 AND OwningProcess = ' + IntToStr(Id));
+    for I := 0 to Connections.Count - 1 do
+    begin
+      Connection := Connections.ItemIndex(I);
+      Number := Connection.LocalPort;
+      Port := IntToStr(Number);
+      if Pos(' ' + Port + ',', ' ' + Result + ',') = 0 then
+      begin
+        if Result <> '' then Result := Result + ', ';
+        Result := Result + Port;
+      end;
+    end;
+  except
+    Result := '';
+  end;
+  if Result <> '' then Result := ' Port ' + Result;
+end;
+
+// "php.exe（PID 11552）Port 8000" for every process started from Folder or naming it on its command line (a
+// database server from Scoop whose data lives in an instance folder, a PHP or Node.js dev server started through
+// the runtimes junctions), one per line; empty when there is none or Windows can't be asked. Ids gets
+// " /PID 11552 /PID 22320" for taskkill.
+function ProcessesUsing(const Folder: String; var Ids: String): String;
+var
+  Locator, Service, Network, Processes, Process: Variant;
   Prefix, Path, CommandLine, Name: String;
   Id: Integer;
   I: Integer;
 begin
   Result := '';
+  Ids := '';
   Prefix := Lowercase(AddBackslash(Folder));
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
@@ -226,27 +257,54 @@ begin
       begin
         Name := Process.Name;
         Id := Process.ProcessId;
-        Result := Result + '  ' + Name + '（PID ' + IntToStr(Id) + '）' + #13#10;
+        if VarIsEmpty(Network) then Network := Locator.ConnectServer('.', 'root\StandardCimv2');
+        Result := Result + '  ' + Name + '（PID ' + IntToStr(Id) + '）' + ListeningPorts(Network, Id) + #13#10;
+        Ids := Ids + ' /PID ' + IntToStr(Id);
       end;
     end;
   except
     Result := '';
+    Ids := '';
   end;
 end;
 
-// Deletes the data folder once nothing uses it, or keeps it when the user cancels. DelTree removes the runtimes
-// junctions without looking inside them, so the PHP or Node.js they point to stays.
+// Waits up to Seconds for nothing to use Folder any more; returns what still does.
+function WaitUntilUnused(const Folder: String; const Seconds: Integer; var Ids: String): String;
+var
+  I: Integer;
+begin
+  Result := ProcessesUsing(Folder, Ids);
+  for I := 1 to Seconds * 2 do
+  begin
+    if Result = '' then Exit;
+    Sleep(500);
+    Result := ProcessesUsing(Folder, Ids);
+  end;
+end;
+
+// Deletes the data folder once nothing uses it. What still runs from it (database servers, PHP or Node.js dev
+// servers holding a port) is ended when the user agrees; what can't be ended is left to Task Manager. Cancelling
+// keeps the folder. DelTree removes the runtimes junctions without looking inside them, so the PHP or Node.js
+// they point to stays.
 procedure RemoveDataFolder();
 var
-  Folder, Busy: String;
+  Folder, Busy, Ids: String;
+  ResultCode: Integer;
 begin
   Folder := KuraTakoDataDir();
   if not DirExists(Folder) then Exit;
-  Busy := ProcessesUsing(Folder);
+  Busy := ProcessesUsing(Folder, Ids);
+  if Busy <> '' then
+  begin
+    if SuppressibleMsgBox(FmtMessage(CustomMessage('DataBusy'), [Busy]), mbConfirmation, MB_YESNO, IDNO) <> IDYES then Exit;
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F' + Ids, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    // An ended process can hold its files a little longer.
+    Busy := WaitUntilUnused(Folder, 15, Ids);
+  end;
   while Busy <> '' do
   begin
-    if SuppressibleMsgBox(FmtMessage(CustomMessage('DataBusy'), [Busy]), mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then Exit;
-    Busy := ProcessesUsing(Folder);
+    if SuppressibleMsgBox(FmtMessage(CustomMessage('DataBusyManual'), [Busy]), mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then Exit;
+    Busy := WaitUntilUnused(Folder, 5, Ids);
   end;
   if not DelTree(Folder, True, True, True) then
     SuppressibleMsgBox(FmtMessage(CustomMessage('DataRemovalFailed'), [Folder]), mbError, MB_OK, IDOK);
