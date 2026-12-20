@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
 
 namespace KuraTako.Core.Models;
@@ -5,19 +6,11 @@ namespace KuraTako.Core.Models;
 [JsonConverter(typeof(JsonStringEnumConverter<DatabaseEngineType>))]
 public enum DatabaseEngineType
 {
-    [JsonStringEnumMemberName("mysql")] MySql,
-    [JsonStringEnumMemberName("mariadb")] MariaDb,
-    [JsonStringEnumMemberName("postgresql")] PostgreSql,
-    [JsonStringEnumMemberName("redis")] Redis,
-    [JsonStringEnumMemberName("valkey")] Valkey,
-    [JsonStringEnumMemberName("mongodb")] MongoDb,
-    [JsonStringEnumMemberName("memcached")] Memcached,
+    [JsonStringEnumMemberName("mysql")] MySql, [JsonStringEnumMemberName("mariadb")] MariaDb, [JsonStringEnumMemberName("postgresql")] PostgreSql,
+    [JsonStringEnumMemberName("redis")] Redis, [JsonStringEnumMemberName("valkey")] Valkey, [JsonStringEnumMemberName("mongodb")] MongoDb, [JsonStringEnumMemberName("memcached")] Memcached,
 }
 
-public sealed record EngineMetadata(
-    string Id, string DisplayName, int DefaultPort, string? DefaultUsername, string Category,
-    string ConfigFileName, string AccentColorHex, IReadOnlyList<string> ServerExecutables,
-    IReadOnlyList<string> ClientExecutables, string ScoopApp);
+public sealed record EngineMetadata(string Id, string DisplayName, int DefaultPort, string? DefaultUsername, string Category, string ConfigFileName, string AccentColorHex, IReadOnlyList<string> ServerExecutables, IReadOnlyList<string> ClientExecutables, string ScoopApp);
 
 public static class DatabaseEngineTypeExtensions
 {
@@ -32,11 +25,9 @@ public static class DatabaseEngineTypeExtensions
         new("memcached", "Memcached", 11211, null, "記憶體快取 (Key-Value)", "memcached.args", "#AF52DE", ["memcached.exe", @"bin\memcached.exe"], [], "memcached"),
     ];
 
-    public static EngineMetadata Metadata(this DatabaseEngineType engine) =>
-        (uint)engine < (uint)All.Length ? All[(int)engine] : throw new ArgumentOutOfRangeException(nameof(engine), engine, null);
-
-    public static string DisplayName(this DatabaseEngineType engine) => engine.Metadata().DisplayName;
-    public static int DefaultPort(this DatabaseEngineType engine) => engine.Metadata().DefaultPort;
+    public static EngineMetadata Metadata(this DatabaseEngineType e) => (uint)e < (uint)All.Length ? All[(int)e] : throw new ArgumentOutOfRangeException(nameof(e), e, null);
+    public static string DisplayName(this DatabaseEngineType e) => e.Metadata().DisplayName;
+    public static int DefaultPort(this DatabaseEngineType e) => e.Metadata().DefaultPort;
 
     public static DatabaseEngineType? MatchScoopApp(string? appName)
     {
@@ -44,151 +35,95 @@ public static class DatabaseEngineTypeExtensions
         var span = appName.AsSpan();
         for (var i = 0; i < All.Length; i++)
         {
-            var prefix = All[i].ScoopApp;
-            if (!span.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            var suffix = span[prefix.Length..];
-            if (suffix.IsEmpty || suffix.Equals("-lts", StringComparison.OrdinalIgnoreCase) ||
-                suffix.Equals("-rc", StringComparison.OrdinalIgnoreCase) || !suffix.ContainsAnyExceptInRange('0', '9'))
-                return (DatabaseEngineType)i;
+            if (!span.StartsWith(All[i].ScoopApp, StringComparison.OrdinalIgnoreCase)) continue;
+            var s = span[All[i].ScoopApp.Length..];
+            if (s.IsEmpty || s.Equals("-lts", StringComparison.OrdinalIgnoreCase) || s.Equals("-rc", StringComparison.OrdinalIgnoreCase) || !s.ContainsAnyExceptInRange('0', '9')) return (DatabaseEngineType)i;
         }
         return null;
     }
 }
 
-/// <summary>
-/// A language runtime KuraTako manages versions of. Unlike a <see cref="DatabaseEngineType"/> it has no instances:
-/// no port, data directory or process to start and stop.
-/// </summary>
 [JsonConverter(typeof(JsonStringEnumConverter<RuntimeType>))]
-public enum RuntimeType
-{
-    [JsonStringEnumMemberName("php")] Php,
-    [JsonStringEnumMemberName("node")] Node,
-}
+public enum RuntimeType { [JsonStringEnumMemberName("php")] Php, [JsonStringEnumMemberName("node")] Node }
 
-/// <param name="Executable">Relative to the version's root folder, the same in Scoop, the official ZIP and Laragon.</param>
-/// <param name="ScoopApp">Base name of the Scoop packages (<c>php84</c>, <c>nodejs-lts</c>).</param>
-/// <param name="ScoopTag">Variant suffix the packages may carry after the version digits (<c>php86-nts</c>, <c>nodejs-lts</c>).</param>
 public sealed record RuntimeMetadata(string Id, string DisplayName, string AccentColorHex, string Executable, string ScoopApp, string ScoopTag);
 
 public static class RuntimeTypeExtensions
 {
-    private static readonly RuntimeMetadata[] All =
-    [
-        new("php", "PHP", "#777BB4", "php.exe", "php", "-nts"),
-        new("node", "Node.js", "#5FA04E", "node.exe", "nodejs", "-lts"),
-    ];
+    private static readonly RuntimeMetadata[] All = [new("php", "PHP", "#777BB4", "php.exe", "php", "-nts"), new("node", "Node.js", "#5FA04E", "node.exe", "nodejs", "-lts")];
+    public static RuntimeMetadata Metadata(this RuntimeType r) => (uint)r < (uint)All.Length ? All[(int)r] : throw new ArgumentOutOfRangeException(nameof(r), r, null);
+    public static string DisplayName(this RuntimeType r) => r.Metadata().DisplayName;
 
-    public static RuntimeMetadata Metadata(this RuntimeType runtime) =>
-        (uint)runtime < (uint)All.Length ? All[(int)runtime] : throw new ArgumentOutOfRangeException(nameof(runtime), runtime, null);
-
-    public static string DisplayName(this RuntimeType runtime) => runtime.Metadata().DisplayName;
-
-    /// <summary>
-    /// The runtime a Scoop package installs: the base name, optionally followed by version digits and then the
-    /// runtime's variant tag (<c>php</c>, <c>php84</c>, <c>php-nts</c>, <c>php86-nts</c>; <c>nodejs22</c>, <c>nodejs-lts</c>).
-    /// Extensions and tools sharing the prefix (<c>php84-xdebug</c>, <c>phpstorm</c>, <c>nodejs-nightly</c>) are not runtimes.
-    /// </summary>
     public static RuntimeType? MatchScoopApp(string? appName)
     {
         if (string.IsNullOrEmpty(appName)) return null;
         var span = appName.AsSpan();
         for (var i = 0; i < All.Length; i++)
         {
-            var meta = All[i];
-            if (!span.StartsWith(meta.ScoopApp, StringComparison.OrdinalIgnoreCase)) continue;
-            var suffix = span[meta.ScoopApp.Length..];
-            if (suffix.EndsWith(meta.ScoopTag, StringComparison.OrdinalIgnoreCase)) suffix = suffix[..^meta.ScoopTag.Length];
-            if (!suffix.ContainsAnyExceptInRange('0', '9')) return (RuntimeType)i;
+            var m = All[i];
+            if (!span.StartsWith(m.ScoopApp, StringComparison.OrdinalIgnoreCase)) continue;
+            var s = span[m.ScoopApp.Length..];
+            if (s.EndsWith(m.ScoopTag, StringComparison.OrdinalIgnoreCase)) s = s[..^m.ScoopTag.Length];
+            if (!s.ContainsAnyExceptInRange('0', '9')) return (RuntimeType)i;
         }
         return null;
     }
 }
 
-/// <summary>What a Scoop package of the catalog installs: a database engine or a runtime.</summary>
 public readonly record struct Product
 {
-    private Product(DatabaseEngineType? engine, RuntimeType? runtime) { Engine = engine; Runtime = runtime; }
-
+    private Product(DatabaseEngineType? e, RuntimeType? r) => (Engine, Runtime) = (e, r);
     public DatabaseEngineType? Engine { get; }
     public RuntimeType? Runtime { get; }
     public string DisplayName => Runtime?.DisplayName() ?? Engine?.DisplayName() ?? string.Empty;
-
-    public static implicit operator Product(DatabaseEngineType engine) => new(engine, null);
-    public static implicit operator Product(RuntimeType runtime) => new(null, runtime);
+    public static implicit operator Product(DatabaseEngineType e) => new(e, null);
+    public static implicit operator Product(RuntimeType r) => new(null, r);
     public override string ToString() => DisplayName;
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<BinarySource>))]
-public enum BinarySource
-{
-    [JsonStringEnumMemberName("scoop")] Scoop,
-    [JsonStringEnumMemberName("managedDownload")] ManagedDownload,
-    [JsonStringEnumMemberName("custom")] Custom,
-}
+public enum BinarySource { [JsonStringEnumMemberName("scoop")] Scoop, [JsonStringEnumMemberName("managedDownload")] ManagedDownload, [JsonStringEnumMemberName("custom")] Custom }
 
 public static class BinarySourceExtensions
 {
-    public static string BadgeTitle(this BinarySource source) => source switch
-    {
-        BinarySource.Scoop => "Scoop",
-        BinarySource.ManagedDownload => "KuraTako",
-        BinarySource.Custom => "自訂路徑",
-        _ => source.ToString(),
-    };
+    public static string BadgeTitle(this BinarySource s) => s switch { BinarySource.Scoop => "Scoop", BinarySource.ManagedDownload => "KuraTako", BinarySource.Custom => "自訂路徑", _ => s.ToString() };
 }
 
 public sealed record InstalledBinary
 {
     public required DatabaseEngineType Engine { get; init; }
-    public required string Version { get; init; }
+    public required string Version { get => field; init { field = value; SemanticVersion = new(value); } }
     public required BinarySource Source { get; init; }
     public required string RootDirectory { get; init; }
     public required string ServerBinaryPath { get; init; }
     public string? ClientBinaryPath { get; init; }
     public string? PackageName { get; init; }
-    public SemanticVersion SemanticVersion => new(Version);
+    public SemanticVersion SemanticVersion { get; private set; }
 }
 
-/// <summary>A version of PHP or Node.js found on this computer.</summary>
 public sealed record InstalledRuntime
 {
     public required RuntimeType Runtime { get; init; }
-    public required string Version { get; init; }
+    public required string Version { get => field; init { field = value; SemanticVersion = new(value); } }
     public required BinarySource Source { get; init; }
     public required string RootDirectory { get; init; }
     public required string ExecutablePath { get; init; }
     public string? PackageName { get; init; }
-    /// <summary>PHP only: <c>TS</c> (thread safe) or <c>NTS</c>, from the DLL the build ships (<c>php8ts.dll</c> or <c>php8.dll</c>).</summary>
     public string? Build { get; init; }
-    /// <summary>From the executable's PE header; null when it can't be read.</summary>
-    public System.Runtime.InteropServices.Architecture? Architecture { get; init; }
-    public SemanticVersion SemanticVersion => new(Version);
+    public Architecture? Architecture { get; init; }
+    public SemanticVersion SemanticVersion { get; private set; }
     public string DisplayName => $"{Runtime.DisplayName()} {Version}";
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<QuitBehavior>))]
-public enum QuitBehavior
-{
-    [JsonStringEnumMemberName("stopAll")] StopAll,
-    [JsonStringEnumMemberName("keepRunning")] KeepRunning,
-}
+public enum QuitBehavior { [JsonStringEnumMemberName("stopAll")] StopAll, [JsonStringEnumMemberName("keepRunning")] KeepRunning }
 
 public enum InstanceStatus { Stopped, Starting, Running, Stopping, Error }
 
 public static class InstanceStatusExtensions
 {
-    public static string Label(this InstanceStatus status) => status switch
-    {
-        InstanceStatus.Stopped => "已停止",
-        InstanceStatus.Starting => "啟動中…",
-        InstanceStatus.Running => "運行中",
-        InstanceStatus.Stopping => "停止中…",
-        InstanceStatus.Error => "錯誤",
-        _ => status.ToString(),
-    };
-
-    public static bool IsActive(this InstanceStatus status) => status is InstanceStatus.Running or InstanceStatus.Starting;
+    public static string Label(this InstanceStatus s) => s switch { InstanceStatus.Stopped => "已停止", InstanceStatus.Starting => "啟動中…", InstanceStatus.Running => "運行中", InstanceStatus.Stopping => "停止中…", InstanceStatus.Error => "錯誤", _ => s.ToString() };
+    public static bool IsActive(this InstanceStatus s) => s is InstanceStatus.Running or InstanceStatus.Starting;
 }
 
 public sealed record InstanceOptions
@@ -207,7 +142,7 @@ public sealed record DatabaseInstance
     public required Guid Id { get; init; }
     public required string Name { get; init; }
     public required DatabaseEngineType Engine { get; init; }
-    public required string Version { get; init; }
+    public required string Version { get => field; init { field = value; SemanticVersion = new(value); } }
     public required BinarySource BinarySource { get; init; }
     public required string BinaryRootPath { get; init; }
     public required string ServerBinaryPath { get; init; }
@@ -215,23 +150,21 @@ public sealed record DatabaseInstance
     public required int Port { get; init; }
     public InstanceOptions Options { get; init; } = new();
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
-    [JsonIgnore] public SemanticVersion SemanticVersion => new(Version);
+    [JsonIgnore] public SemanticVersion SemanticVersion { get; private set; }
 }
 
 public sealed record AppSettings
 {
     public string? CustomDataDirectory { get; init; }
     public string? ManifestUrl { get; init; }
-    public string PreferredTerminal { get; init; } = "wt.exe";
     public string? PreferredDbClient { get; init; }
     public QuitBehavior QuitBehavior { get; init; } = QuitBehavior.StopAll;
     public bool AutoScanScoop { get; init; } = true;
     public bool PromptInstallScoop { get; init; } = true;
-    /// <summary>Closing the main window hides it to the notification area; the databases and the app keep running.</summary>
     public bool CloseToTray { get; init; } = true;
-    /// <summary>Whether the one-time notice that KuraTako is still running in the notification area was shown.</summary>
     public bool TrayHintShown { get; init; }
     public IReadOnlyList<string> CustomBinaryDirectories { get; init; } = [];
+    public IReadOnlyDictionary<string, string> DatabaseClientPaths { get; init; } = new Dictionary<string, string>();
 }
 
 public sealed record RemoteManifest
@@ -239,10 +172,8 @@ public sealed record RemoteManifest
     public int SchemaVersion { get; init; }
     public string UpdatedAt { get; init; } = string.Empty;
     public Dictionary<string, List<RemoteBinaryEntry>> Engines { get; init; } = [];
-
-    public IReadOnlyList<RemoteBinaryEntry> EntriesFor(DatabaseEngineType engine, string? arch = null) =>
-        !Engines.TryGetValue(engine.Metadata().Id, out var entries) ? [] :
-        arch is null ? entries : entries.Where(e => string.Equals(e.Arch, arch, StringComparison.OrdinalIgnoreCase)).ToList();
+    public IReadOnlyList<RemoteBinaryEntry> EntriesFor(DatabaseEngineType e, string? arch = null) =>
+        !Engines.TryGetValue(e.Metadata().Id, out var list) ? [] : arch is null ? list : list.Where(x => string.Equals(x.Arch, arch, StringComparison.OrdinalIgnoreCase)).ToList();
 }
 
 public sealed record RemoteBinaryEntry
@@ -258,7 +189,6 @@ public sealed record RemoteBinaryEntry
     public Dictionary<string, string> Binaries { get; init; } = [];
 }
 
-/// <summary>Lenient version parser with a strict total order on (Major, Minor, Patch); Raw never affects equality or ordering.</summary>
 public readonly struct SemanticVersion : IEquatable<SemanticVersion>, IComparable<SemanticVersion>
 {
     public int Major { get; }
@@ -269,18 +199,14 @@ public readonly struct SemanticVersion : IEquatable<SemanticVersion>, IComparabl
     public SemanticVersion(string? raw)
     {
         Raw = raw ?? string.Empty;
-        Span<int> parts = stackalloc int[3];
-        var count = ParseFirstRun(Raw, parts);
-        Major = count > 0 ? parts[0] : 0;
-        Minor = count > 1 ? parts[1] : 0;
-        Patch = count > 2 ? parts[2] : 0;
+        Span<int> p = stackalloc int[3];
+        var n = ParseFirstRun(Raw, p);
+        (Major, Minor, Patch) = (n > 0 ? p[0] : 0, n > 1 ? p[1] : 0, n > 2 ? p[2] : 0);
     }
 
     public SemanticVersion(int major, int minor, int patch = 0, string? raw = null)
     {
-        Major = Math.Max(0, major);
-        Minor = Math.Max(0, minor);
-        Patch = Math.Max(0, patch);
+        (Major, Minor, Patch) = (Math.Max(0, major), Math.Max(0, minor), Math.Max(0, patch));
         Raw = raw ?? $"{Major}.{Minor}.{Patch}";
     }
 
@@ -288,21 +214,15 @@ public readonly struct SemanticVersion : IEquatable<SemanticVersion>, IComparabl
 
     private static int ParseFirstRun(ReadOnlySpan<char> text, Span<int> dest)
     {
-        var i = 0;
-        while (i < text.Length)
+        for (var i = 0; i < text.Length;)
         {
             if (!char.IsAsciiDigit(text[i])) { i++; continue; }
             var count = 0;
             while (i < text.Length && (char.IsAsciiDigit(text[i]) || text[i] == '.'))
             {
                 if (text[i] == '.') { i++; continue; }
-                var start = i;
-                while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
-                if (int.TryParse(text[start..i], out var n))
-                {
-                    if (count < dest.Length) dest[count] = n;
-                    count++;
-                }
+                var s = i; while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+                if (int.TryParse(text[s..i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)) { if (count < dest.Length) dest[count] = n; count++; }
             }
             if (count > 0) return count;
         }
@@ -312,16 +232,13 @@ public readonly struct SemanticVersion : IEquatable<SemanticVersion>, IComparabl
     public static IReadOnlyList<int> ExtractNumericComponents(string? text)
     {
         if (string.IsNullOrEmpty(text)) return [];
-        Span<int> parts = stackalloc int[8];
-        var count = Math.Min(ParseFirstRun(text, parts), parts.Length);
-        return count == 0 ? [] : parts[..count].ToArray();
+        Span<int> p = stackalloc int[8];
+        var n = Math.Min(ParseFirstRun(text, p), p.Length);
+        return n == 0 ? [] : p[..n].ToArray();
     }
 
-    public int CompareTo(SemanticVersion other) =>
-        Major != other.Major ? Major.CompareTo(other.Major) :
-        Minor != other.Minor ? Minor.CompareTo(other.Minor) : Patch.CompareTo(other.Patch);
-
-    public bool Equals(SemanticVersion other) => Major == other.Major && Minor == other.Minor && Patch == other.Patch;
+    public int CompareTo(SemanticVersion o) => Major != o.Major ? Major.CompareTo(o.Major) : Minor != o.Minor ? Minor.CompareTo(o.Minor) : Patch.CompareTo(o.Patch);
+    public bool Equals(SemanticVersion o) => Major == o.Major && Minor == o.Minor && Patch == o.Patch;
     public override bool Equals(object? obj) => obj is SemanticVersion v && Equals(v);
     public override int GetHashCode() => HashCode.Combine(Major, Minor, Patch);
     public override string ToString() => string.IsNullOrEmpty(Raw) ? $"{Major}.{Minor}.{Patch}" : Raw;

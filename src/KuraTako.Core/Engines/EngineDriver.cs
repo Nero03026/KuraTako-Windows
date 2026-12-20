@@ -12,56 +12,34 @@ namespace KuraTako.Core.Engines;
 
 public static class SafeFormat
 {
-    private static readonly SearchValues<char> AsciiLineBreaks = SearchValues.Create("\r\n\0");
-    private static readonly SearchValues<char> AsciiConfigSpecial = SearchValues.Create(
-        "\\\"\u007F" + new string(Enumerable.Range(0, 0x20).Select(i => (char)i).ToArray()));
-
+    private static readonly SearchValues<char> AsciiBreaks = SearchValues.Create("\r\n\0");
+    private static readonly SearchValues<char> AsciiConfigSpecial = SearchValues.Create("\\\"\u007F" + new string(Enumerable.Range(0, 0x20).Select(i => (char)i).ToArray()));
     private static bool IsBreak(char c) => c is '\r' or '\n' or '\0' or '\u0085' or '\u2028' or '\u2029';
-    private static bool IsPsQuote(char c) => c is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B';
+    public static string PercentEncodeUserInfo(string value) => Uri.EscapeDataString(value);
 
     public static string StripLineBreaks(string value)
     {
-        var span = value.AsSpan();
-        if (span.IndexOfAny(AsciiLineBreaks) < 0 && System.Text.Ascii.IsValid(span)) return value;
+        var s = value.AsSpan(); if (s.IndexOfAny(AsciiBreaks) < 0 && System.Text.Ascii.IsValid(s)) return value;
         Span<char> buf = value.Length <= 256 ? stackalloc char[value.Length] : new char[value.Length];
-        var pos = 0;
-        foreach (var c in span) if (!IsBreak(c)) buf[pos++] = c;
+        var pos = 0; foreach (var c in s) if (!IsBreak(c)) buf[pos++] = c;
         return pos == value.Length ? value : new string(buf[..pos]);
     }
 
-    public static string PercentEncodeUserInfo(string value) => Uri.EscapeDataString(value);
-
     public static string EscapeDoubleQuotedConfig(string value)
     {
-        var span = value.AsSpan();
-        if (span.IndexOfAny(AsciiConfigSpecial) < 0 && System.Text.Ascii.IsValid(span)) return value;
-        var cap = value.Length * 2;
-        Span<char> buf = cap <= 512 ? stackalloc char[cap] : new char[cap];
-        var pos = 0;
-        var changed = false;
-        foreach (var c in span)
-        {
-            if (c < 0x20 || c is '\u007F' or '\u0085' or '\u2028' or '\u2029') { changed = true; continue; }
-            if (c is '\\' or '"') { buf[pos++] = '\\'; changed = true; }
-            buf[pos++] = c;
-        }
+        var s = value.AsSpan(); if (s.IndexOfAny(AsciiConfigSpecial) < 0 && System.Text.Ascii.IsValid(s)) return value;
+        var cap = value.Length * 2; Span<char> buf = cap <= 512 ? stackalloc char[cap] : new char[cap];
+        int pos = 0; var changed = false;
+        foreach (var c in s) { if (c < 0x20 || c is '\u007F' or '\u0085' or '\u2028' or '\u2029') { changed = true; continue; } if (c is '\\' or '"') { buf[pos++] = '\\'; changed = true; } buf[pos++] = c; }
         return changed ? new string(buf[..pos]) : value;
     }
 
     public static string PowerShellQuote(string value)
     {
-        var cap = value.Length * 2 + 2;
-        Span<char> buf = cap <= 512 ? stackalloc char[cap] : new char[cap];
-        var pos = 0;
-        buf[pos++] = '\'';
-        foreach (var c in value)
-        {
-            if (IsBreak(c)) continue;
-            if (IsPsQuote(c)) buf[pos++] = c;
-            buf[pos++] = c;
-        }
-        buf[pos++] = '\'';
-        return new string(buf[..pos]);
+        var cap = value.Length * 2 + 2; Span<char> buf = cap <= 512 ? stackalloc char[cap] : new char[cap];
+        var pos = 0; buf[pos++] = '\'';
+        foreach (var c in value) { if (IsBreak(c)) continue; if (c is '\'' or '\u2018' or '\u2019' or '\u201A' or '\u201B') buf[pos++] = c; buf[pos++] = c; }
+        buf[pos++] = '\''; return new string(buf[..pos]);
     }
 }
 
@@ -91,125 +69,62 @@ public sealed class EngineDriver(DatabaseEngineType engine)
 
     public DatabaseEngineType Engine { get; } = engine;
     private EngineMetadata Meta => Engine.Metadata();
+    public static EngineDriver For(DatabaseEngineType e) => (uint)e < (uint)Drivers.Length ? Drivers[(int)e] : throw new ArgumentOutOfRangeException(nameof(e), e, null);
+    public bool IsInitialized(InstanceDirectoryLayout l) => Engine switch { DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => Directory.Exists(Path.Combine(l.DataDirectory, "mysql")), DatabaseEngineType.PostgreSql => File.Exists(Path.Combine(l.DataDirectory, "PG_VERSION")), _ => true };
+    public Task<bool> HealthCheckAsync(DatabaseInstance i, CancellationToken cancellationToken = default) => PortScanner.IsTcpPortOpenAsync(i.Port, cancellationToken: cancellationToken);
+    public void WriteConfig(DatabaseInstance i, InstanceDirectoryLayout l) { try { foreach (var f in GenerateConfig(i, l)) { Directory.CreateDirectory(Path.GetDirectoryName(f.Path)!); AtomicFile.WriteAllText(f.Path, f.Content); } } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw EngineException.ConfigurationFailed(e.Message, e); } }
 
-    public static EngineDriver For(DatabaseEngineType engine) =>
-        (uint)engine < (uint)Drivers.Length ? Drivers[(int)engine] : throw new ArgumentOutOfRangeException(nameof(engine), engine, null);
-
-    public bool IsInitialized(InstanceDirectoryLayout layout) => Engine switch
+    public CommandSpec? InitializeCommand(DatabaseInstance i, InstanceDirectoryLayout l) => Engine switch
     {
-        DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => Directory.Exists(Path.Combine(layout.DataDirectory, "mysql")),
-        DatabaseEngineType.PostgreSql => File.Exists(Path.Combine(layout.DataDirectory, "PG_VERSION")),
-        _ => true,
-    };
-
-    public CommandSpec? InitializeCommand(DatabaseInstance instance, InstanceDirectoryLayout layout) => Engine switch
-    {
-        DatabaseEngineType.MySql => new CommandSpec(RequireExecutable(instance.ServerBinaryPath),
-            ["--no-defaults", "--initialize-insecure", "--console", $"--datadir={layout.DataDirectory}", $"--basedir={instance.BinaryRootPath}"]) { WorkingDirectory = layout.RootDirectory },
-        DatabaseEngineType.MariaDb => new CommandSpec(
-            ResolveSiblingBinary(["mariadb-install-db.exe", "mysql_install_db.exe"], instance.ServerBinaryPath) ?? throw EngineException.BinaryNotFound("mariadb-install-db.exe / mysql_install_db.exe"),
-            [$"--datadir={layout.DataDirectory}", $"--port={PortStr(instance)}"]) { WorkingDirectory = layout.RootDirectory },
-        DatabaseEngineType.PostgreSql => new CommandSpec(
-            ResolveSiblingBinary(["initdb.exe"], instance.ServerBinaryPath) ?? throw EngineException.BinaryNotFound("initdb.exe"),
-            ["-D", layout.DataDirectory, "-U", User(instance), "--encoding=UTF8", "--no-locale", "--auth=trust"]) { WorkingDirectory = layout.RootDirectory },
+        DatabaseEngineType.MySql => new(RequireExe(i.ServerBinaryPath), ["--no-defaults", "--initialize-insecure", "--console", $"--datadir={l.DataDirectory}", $"--basedir={i.BinaryRootPath}"]) { WorkingDirectory = l.RootDirectory },
+        DatabaseEngineType.MariaDb => new(ResolveSiblingBinary(["mariadb-install-db.exe", "mysql_install_db.exe"], i.ServerBinaryPath) ?? throw EngineException.BinaryNotFound("mariadb-install-db.exe / mysql_install_db.exe"), [$"--datadir={l.DataDirectory}", $"--port={PortStr(i)}"]) { WorkingDirectory = l.RootDirectory },
+        DatabaseEngineType.PostgreSql => new(ResolveSiblingBinary(["initdb.exe"], i.ServerBinaryPath) ?? throw EngineException.BinaryNotFound("initdb.exe"), ["-D", l.DataDirectory, "-U", User(i), "--encoding=UTF8", "--no-locale", "--auth=trust"]) { WorkingDirectory = l.RootDirectory },
         _ => null,
     };
 
-    public IReadOnlyList<GeneratedFile> GenerateConfig(DatabaseInstance instance, InstanceDirectoryLayout layout)
+    public IReadOnlyList<GeneratedFile> GenerateConfig(DatabaseInstance i, InstanceDirectoryLayout l)
     {
-        var cfg = layout.ConfigFile(Engine);
-        var port = PortStr(instance);
-        var data = SafeFormat.EscapeDoubleQuotedConfig(ConfigPath(layout.DataDirectory));
+        var (cfg, port, data) = (l.ConfigFile(Engine), PortStr(i), SafeFormat.EscapeDoubleQuotedConfig(ConfigPath(l.DataDirectory)));
         return Engine switch
         {
-            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => [new(cfg, Join([
-                Header, "[mysqld]", "bind-address = 127.0.0.1", $"port = {port}",
-                $"basedir = \"{SafeFormat.EscapeDoubleQuotedConfig(ConfigPath(instance.BinaryRootPath))}\"",
-                $"datadir = \"{data}\"", "character-set-server = utf8mb4", "collation-server = utf8mb4_unicode_ci",
-                .. Engine == DatabaseEngineType.MySql ? MySqlVersionSpecificOptions(instance.SemanticVersion) : [],
-                "", "[client]", $"port = {port}", "host = 127.0.0.1",
-            ]))],
-            DatabaseEngineType.PostgreSql => [
-                new(cfg, Join([
-                    Header, $"include_if_exists = '{PostgresQuote(ConfigPath(Path.Combine(layout.DataDirectory, "postgresql.conf")))}'",
-                    "listen_addresses = '127.0.0.1'", $"port = {port}", "unix_socket_directories = ''", "logging_collector = off",
-                ])),
-                new(PostgresHbaFile(layout), Join([
-                    "# KuraTako local development authentication rules (loopback only)",
-                    "host    all             all             127.0.0.1/32            trust",
-                    "host    all             all             ::1/128                 trust",
-                    "host    replication     all             127.0.0.1/32            trust",
-                ])),
-            ],
-            DatabaseEngineType.Redis or DatabaseEngineType.Valkey => [new(cfg, Join([
-                Header, "bind 127.0.0.1", $"port {port}", $"dir \"{data}\"",
-                $"appendonly {(instance.Options.EnableAof ? "yes" : "no")}", "protected-mode yes",
-                .. string.IsNullOrEmpty(instance.Options.Password) ? Array.Empty<string>() : [$"requirepass \"{SafeFormat.EscapeDoubleQuotedConfig(instance.Options.Password)}\""],
-            ]))],
-            DatabaseEngineType.MongoDb => [new(cfg, Join([
-                Header, "storage:", $"  dbPath: \"{data}\"", "net:", "  bindIp: 127.0.0.1", $"  port: {port}",
-                .. instance.Options.EnableReplicaSet ? new[] { "replication:", $"  replSetName: \"{MongoReplicaSetName}\"" } : [],
-            ]))],
-            DatabaseEngineType.Memcached => [new(cfg, Join([
-                "# KuraTako Memcached launch summary (informational, not read by memcached)",
-                "host=127.0.0.1", $"port={port}", $"memory_mb={MemcachedMemoryMb(instance)}",
-            ]))],
-            _ => throw new ArgumentOutOfRangeException(nameof(instance), Engine, null),
+            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => [new(cfg, Join([Header, "[mysqld]", "bind-address = 127.0.0.1", $"port = {port}", $"basedir = \"{SafeFormat.EscapeDoubleQuotedConfig(ConfigPath(i.BinaryRootPath))}\"", $"datadir = \"{data}\"", "character-set-server = utf8mb4", "collation-server = utf8mb4_unicode_ci", .. Engine == DatabaseEngineType.MySql ? MySqlVersionSpecificOptions(i.SemanticVersion) : [], "", "[client]", $"port = {port}", "host = 127.0.0.1"]))],
+            DatabaseEngineType.PostgreSql => [new(cfg, Join([Header, $"include_if_exists = '{PostgresQuote(ConfigPath(Path.Combine(l.DataDirectory, "postgresql.conf")))}'", "listen_addresses = '127.0.0.1'", $"port = {port}", "unix_socket_directories = ''", "logging_collector = off"])), new(PostgresHbaFile(l), Join(["# KuraTako local development authentication rules (loopback only)", "host    all             all             127.0.0.1/32            trust", "host    all             all             ::1/128                 trust", "host    replication     all             127.0.0.1/32            trust"]))],
+            DatabaseEngineType.Redis or DatabaseEngineType.Valkey => [new(cfg, Join([Header, "bind 127.0.0.1", $"port {port}", $"dir \"{data}\"", $"appendonly {(i.Options.EnableAof ? "yes" : "no")}", "protected-mode yes", .. string.IsNullOrEmpty(i.Options.Password) ? Array.Empty<string>() : [$"requirepass \"{SafeFormat.EscapeDoubleQuotedConfig(i.Options.Password)}\""]]))],
+            DatabaseEngineType.MongoDb => [new(cfg, Join([Header, "storage:", $"  dbPath: \"{data}\"", "net:", "  bindIp: 127.0.0.1", $"  port: {port}", .. i.Options.EnableReplicaSet ? new[] { "replication:", $"  replSetName: \"{MongoReplicaSetName}\"" } : []]))],
+            DatabaseEngineType.Memcached => [new(cfg, Join(["# KuraTako Memcached launch summary (informational, not read by memcached)", "host=127.0.0.1", $"port={port}", $"memory_mb={MemcachedMemoryMb(i)}"]))],
+            _ => throw new ArgumentOutOfRangeException(nameof(i), Engine, null),
         };
     }
 
-    public void WriteConfig(DatabaseInstance instance, InstanceDirectoryLayout layout)
+    public CommandSpec LaunchCommand(DatabaseInstance i, InstanceDirectoryLayout l)
     {
-        try
-        {
-            foreach (var file in GenerateConfig(instance, layout))
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(file.Path)!);
-                AtomicFile.WriteAllText(file.Path, file.Content);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw EngineException.ConfigurationFailed(e.Message, e); }
-    }
-
-    public CommandSpec LaunchCommand(DatabaseInstance instance, InstanceDirectoryLayout layout)
-    {
-        var server = RequireExecutable(instance.ServerBinaryPath);
-        var cfg = layout.ConfigFile(Engine);
-        var port = PortStr(instance);
+        var (server, cfg, port) = (RequireExe(i.ServerBinaryPath), l.ConfigFile(Engine), PortStr(i));
         return Engine switch
         {
-            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => new(server, [$"--defaults-file={cfg}", "--console"]) { WorkingDirectory = layout.RootDirectory },
-            DatabaseEngineType.PostgreSql => new(server, ["-D", layout.DataDirectory, "-c", $"config_file={cfg}", "-c", $"hba_file={PostgresHbaFile(layout)}", "-p", port]) { WorkingDirectory = layout.RootDirectory },
-            DatabaseEngineType.Redis or DatabaseEngineType.Valkey => new(server, [cfg]) { WorkingDirectory = layout.DataDirectory },
-            DatabaseEngineType.MongoDb => new(server, ["--config", cfg]) { WorkingDirectory = layout.RootDirectory },
-            DatabaseEngineType.Memcached => new(server, ["-l", "127.0.0.1", "-p", port, "-m", MemcachedMemoryMb(instance).ToString(CultureInfo.InvariantCulture), "-v"]) { WorkingDirectory = layout.RootDirectory },
-            _ => throw new ArgumentOutOfRangeException(nameof(instance), Engine, null),
+            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => new(server, [$"--defaults-file={cfg}", "--console"]) { WorkingDirectory = l.RootDirectory },
+            DatabaseEngineType.PostgreSql => new(server, ["-D", l.DataDirectory, "-c", $"config_file={cfg}", "-c", $"hba_file={PostgresHbaFile(l)}", "-p", port]) { WorkingDirectory = l.RootDirectory },
+            DatabaseEngineType.Redis or DatabaseEngineType.Valkey => new(server, [cfg]) { WorkingDirectory = l.DataDirectory },
+            DatabaseEngineType.MongoDb => new(server, ["--config", cfg]) { WorkingDirectory = l.RootDirectory },
+            DatabaseEngineType.Memcached => new(server, ["-l", "127.0.0.1", "-p", port, "-m", MemcachedMemoryMb(i).ToString(CultureInfo.InvariantCulture), "-v"]) { WorkingDirectory = l.RootDirectory },
+            _ => throw new ArgumentOutOfRangeException(nameof(i), Engine, null),
         };
     }
 
-    public Task<bool> HealthCheckAsync(DatabaseInstance instance, CancellationToken cancellationToken = default) =>
-        PortScanner.IsTcpPortOpenAsync(instance.Port, cancellationToken: cancellationToken);
-
-    public async Task<string?> PostStartAsync(DatabaseInstance instance, CancellationToken cancellationToken = default)
+    public async Task<string?> PostStartAsync(DatabaseInstance i, CancellationToken cancellationToken = default)
     {
-        if (Engine != DatabaseEngineType.MongoDb || !instance.Options.EnableReplicaSet) return null;
-        var cmd = new BsonDocument
-        {
-            { "replSetInitiate", new BsonDocument { { "_id", MongoReplicaSetName }, { "members", new object?[] { new BsonDocument { { "_id", 0 }, { "host", $"127.0.0.1:{instance.Port}" } } } } } },
-            { "$db", "admin" },
-        };
+        var ct = cancellationToken;
+        if (Engine != DatabaseEngineType.MongoDb || !i.Options.EnableReplicaSet) return null;
+        var cmd = new BsonDocument { { "replSetInitiate", new BsonDocument { { "_id", MongoReplicaSetName }, { "members", new object?[] { new BsonDocument { { "_id", 0 }, { "host", $"127.0.0.1:{i.Port}" } } } } } }, { "$db", "admin" } };
         try
         {
-            var reply = await MongoWireClient.RunCommandAsync(instance.Port, cmd, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var reply = await MongoWireClient.RunCommandAsync(i.Port, cmd, cancellationToken: ct).ConfigureAwait(false);
             string? note = MongoWireClient.IsOk(reply) ? $"已初始化單節點 Replica Set（{MongoReplicaSetName}）。" : null;
             if (note is null && reply?["code"] is not 23) return $"Replica Set 初始化失敗：{reply?["errmsg"] ?? "無回應"}";
-
             var watch = Stopwatch.StartNew();
-            while (!await IsWritablePrimaryAsync(instance.Port, cancellationToken).ConfigureAwait(false))
+            while (!await IsWritablePrimaryAsync(i.Port, ct).ConfigureAwait(false))
             {
-                if (watch.Elapsed >= ReplicaSetPrimaryTimeout)
-                    return $"{note}Replica Set 在 {ReplicaSetPrimaryTimeout.TotalSeconds:0} 秒內未成為 PRIMARY，寫入可能暫時失敗。".TrimStart();
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                if (watch.Elapsed >= ReplicaSetPrimaryTimeout) return $"{note}Replica Set 在 {ReplicaSetPrimaryTimeout.TotalSeconds:0} 秒內未成為 PRIMARY，寫入可能暫時失敗。".TrimStart();
+                await Task.Delay(100, ct).ConfigureAwait(false);
             }
             return note;
         }
@@ -218,16 +133,11 @@ public sealed class EngineDriver(DatabaseEngineType engine)
 
     private static async Task<bool> IsWritablePrimaryAsync(int port, CancellationToken ct)
     {
-        try
-        {
-            var hello = await MongoWireClient.RunCommandAsync(port, new BsonDocument { { "hello", 1 }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false);
-            if (MongoWireClient.IsOk(hello)) return hello!["isWritablePrimary"] is true;
-            return (await MongoWireClient.RunCommandAsync(port, new BsonDocument { { "isMaster", 1 }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false))?["ismaster"] is true;
-        }
+        try { var hello = await MongoWireClient.RunCommandAsync(port, new() { { "hello", 1 }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false); return MongoWireClient.IsOk(hello) ? hello!["isWritablePrimary"] is true : (await MongoWireClient.RunCommandAsync(port, new() { { "isMaster", 1 }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false))?["ismaster"] is true; }
         catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or FormatException) { return false; }
     }
 
-    public async Task<string?> RequestGracefulStopAsync(DatabaseInstance instance, InstanceDirectoryLayout layout, int pid, CancellationToken ct = default)
+    public async Task<string?> RequestGracefulStopAsync(DatabaseInstance i, InstanceDirectoryLayout l, int pid, CancellationToken ct = default)
     {
         try
         {
@@ -236,15 +146,15 @@ public sealed class EngineDriver(DatabaseEngineType engine)
                 case DatabaseEngineType.MySql or DatabaseEngineType.MariaDb:
                     var ev = $"MySQLShutdown{pid.ToString(CultureInfo.InvariantCulture)}";
                     if (TrySetNamedEvent(ev)) return $"事件 {ev}";
-                    var (admin, ar) = await RunMySqlAdminAsync(instance, ["shutdown"], ct).ConfigureAwait(false);
+                    var (admin, ar) = await RunMySqlAdminAsync(i, ["shutdown"], ct).ConfigureAwait(false);
                     return ar?.Succeeded == true ? $"{Path.GetFileName(admin!)} shutdown" : null;
                 case DatabaseEngineType.PostgreSql:
-                    var pgCtl = ResolveSiblingBinary(["pg_ctl.exe"], instance.ServerBinaryPath);
-                    return pgCtl is not null && (await RunQuietlyAsync(new(pgCtl, ["stop", "-D", layout.DataDirectory, "-m", "fast", "-W"]), ct).ConfigureAwait(false))?.Succeeded == true ? "pg_ctl stop -m fast" : null;
+                    var pgCtl = ResolveSiblingBinary(["pg_ctl.exe"], i.ServerBinaryPath);
+                    return pgCtl is not null && (await RunQuietlyAsync(new(pgCtl, ["stop", "-D", l.DataDirectory, "-m", "fast", "-W"]), ct).ConfigureAwait(false))?.Succeeded == true ? "pg_ctl stop -m fast" : null;
                 case DatabaseEngineType.Redis or DatabaseEngineType.Valkey:
-                    return (await RespClient.SendAsync(instance.Port, instance.Options.Password, ["SHUTDOWN"], cancellationToken: ct).ConfigureAwait(false)).Kind == RespReplyKind.Closed ? "SHUTDOWN 指令" : null;
+                    return (await RespClient.SendAsync(i.Port, i.Options.Password, ["SHUTDOWN"], cancellationToken: ct).ConfigureAwait(false)).Kind == RespReplyKind.Closed ? "SHUTDOWN 指令" : null;
                 case DatabaseEngineType.MongoDb:
-                    var reply = await MongoWireClient.RunCommandAsync(instance.Port, new BsonDocument { { "shutdown", 1 }, { "force", true }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false);
+                    var reply = await MongoWireClient.RunCommandAsync(i.Port, new() { { "shutdown", 1 }, { "force", true }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false);
                     return reply is null || MongoWireClient.IsOk(reply) ? "shutdown 指令" : null;
                 default: return null;
             }
@@ -252,121 +162,127 @@ public sealed class EngineDriver(DatabaseEngineType engine)
         catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or FormatException or OperationCanceledException) { return null; }
     }
 
-    public string ConnectionUrl(DatabaseInstance instance)
+    public string ConnectionUrl(DatabaseInstance i)
     {
-        var pw = string.IsNullOrEmpty(instance.Options.Password) ? null : SafeFormat.PercentEncodeUserInfo(instance.Options.Password);
-        var pwPart = pw is null ? string.Empty : $":{pw}";
-        var port = PortStr(instance);
+        var pw = string.IsNullOrEmpty(i.Options.Password) ? null : SafeFormat.PercentEncodeUserInfo(i.Options.Password);
+        var (pwPart, port) = (pw is null ? string.Empty : $":{pw}", PortStr(i));
         return Engine switch
         {
-            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => $"mysql://{SafeFormat.PercentEncodeUserInfo(User(instance))}{pwPart}@127.0.0.1:{port}",
-            DatabaseEngineType.PostgreSql => $"postgresql://{SafeFormat.PercentEncodeUserInfo(User(instance))}{pwPart}@127.0.0.1:{port}/postgres",
+            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => $"mysql://{SafeFormat.PercentEncodeUserInfo(User(i))}{pwPart}@127.0.0.1:{port}",
+            DatabaseEngineType.PostgreSql => $"postgresql://{SafeFormat.PercentEncodeUserInfo(User(i))}{pwPart}@127.0.0.1:{port}/postgres",
             DatabaseEngineType.Redis or DatabaseEngineType.Valkey => pw is null ? $"redis://127.0.0.1:{port}" : $"redis://:{pw}@127.0.0.1:{port}",
-            DatabaseEngineType.MongoDb => $"mongodb://127.0.0.1:{port}" + (instance.Options.EnableReplicaSet ? $"/?replicaSet={MongoReplicaSetName}&directConnection=true" : string.Empty),
+            DatabaseEngineType.MongoDb => $"mongodb://127.0.0.1:{port}" + (i.Options.EnableReplicaSet ? $"/?replicaSet={MongoReplicaSetName}&directConnection=true" : string.Empty),
             DatabaseEngineType.Memcached => $"memcached://127.0.0.1:{port}",
-            _ => throw new ArgumentOutOfRangeException(nameof(instance), Engine, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(i), Engine, null),
         };
     }
 
-    public string? CliCommand(DatabaseInstance instance)
+    public string? CliCommand(DatabaseInstance i)
     {
-        if (ClientBinary(instance) is not { } client) return null;
-        var port = PortStr(instance);
+        if (ClientBinary(i) is not { } client) return null;
+        var port = PortStr(i);
         return Engine switch
         {
-            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb =>
-                $"& {SafeFormat.PowerShellQuote(client)} -h 127.0.0.1 -P {port} -u {SafeFormat.PowerShellQuote(User(instance))}" + (string.IsNullOrEmpty(instance.Options.Password) ? string.Empty : " -p"),
-            DatabaseEngineType.PostgreSql => $"& {SafeFormat.PowerShellQuote(client)} -h 127.0.0.1 -p {port} -U {SafeFormat.PowerShellQuote(User(instance))} -d postgres",
-            DatabaseEngineType.Redis or DatabaseEngineType.Valkey =>
-                (string.IsNullOrEmpty(instance.Options.Password) ? string.Empty : $"$env:REDISCLI_AUTH = {SafeFormat.PowerShellQuote(instance.Options.Password)}; ") + $"& {SafeFormat.PowerShellQuote(client)} -h 127.0.0.1 -p {port}",
-            DatabaseEngineType.MongoDb => $"& {SafeFormat.PowerShellQuote(client)} {SafeFormat.PowerShellQuote(ConnectionUrl(instance))}",
+            DatabaseEngineType.MySql or DatabaseEngineType.MariaDb => $"& {SafeFormat.PowerShellQuote(client)} -h 127.0.0.1 -P {port} -u {SafeFormat.PowerShellQuote(User(i))}" + (string.IsNullOrEmpty(i.Options.Password) ? string.Empty : " -p"),
+            DatabaseEngineType.PostgreSql => $"& {SafeFormat.PowerShellQuote(client)} -h 127.0.0.1 -p {port} -U {SafeFormat.PowerShellQuote(User(i))} -d postgres",
+            DatabaseEngineType.Redis or DatabaseEngineType.Valkey => (string.IsNullOrEmpty(i.Options.Password) ? string.Empty : $"$env:REDISCLI_AUTH = {SafeFormat.PowerShellQuote(i.Options.Password)}; ") + $"& {SafeFormat.PowerShellQuote(client)} -h 127.0.0.1 -p {port}",
+            DatabaseEngineType.MongoDb => $"& {SafeFormat.PowerShellQuote(client)} {SafeFormat.PowerShellQuote(ConnectionUrl(i))}",
             _ => null,
         };
     }
 
-    public string? ClientBinary(DatabaseInstance instance)
-    {
-        if (!string.IsNullOrEmpty(instance.ClientBinaryPath) && File.Exists(instance.ClientBinaryPath)) return instance.ClientBinaryPath;
-        var names = Meta.ClientExecutables.Select(Path.GetFileName).OfType<string>().ToList();
-        return (names.Count == 0 ? null : ResolveSiblingBinary(names, instance.ServerBinaryPath)) ?? StandaloneClients.Find(Engine);
-    }
+    public string? ClientBinary(DatabaseInstance i) =>
+        !string.IsNullOrEmpty(i.ClientBinaryPath) && File.Exists(i.ClientBinaryPath) ? i.ClientBinaryPath
+        : (Meta.ClientExecutables.Select(Path.GetFileName).OfType<string>().ToList() is { Count: > 0 } names ? ResolveSiblingBinary(names, i.ServerBinaryPath) : null) ?? StandaloneClients.Find(Engine);
 
-    public async Task<ConnectionTestResult> TestConnectionAsync(DatabaseInstance instance, CancellationToken ct = default)
+    public async Task<ConnectionTestResult> TestConnectionAsync(DatabaseInstance i, CancellationToken cancellationToken = default)
     {
-        var watch = Stopwatch.StartNew();
-        ConnectionTestResult Result(bool ok, string detail) => new(ok, Math.Max(1, (int)watch.ElapsedMilliseconds), detail, DateTimeOffset.Now);
-        if (!await PortScanner.IsTcpPortOpenAsync(instance.Port, TimeSpan.FromSeconds(2), ct).ConfigureAwait(false))
-            return Result(false, $"無法連線至 127.0.0.1:{instance.Port}（服務未啟動或 Port 未開啟）");
+        var ct = cancellationToken; var watch = Stopwatch.StartNew();
+        ConnectionTestResult Res(bool ok, string detail) => new(ok, Math.Max(1, (int)watch.ElapsedMilliseconds), detail, DateTimeOffset.Now);
+        if (!await PortScanner.IsTcpPortOpenAsync(i.Port, TimeSpan.FromSeconds(2), ct).ConfigureAwait(false)) return Res(false, $"無法連線至 127.0.0.1:{i.Port}（服務未啟動或 Port 未開啟）");
         try
         {
             switch (Engine)
             {
                 case DatabaseEngineType.Redis or DatabaseEngineType.Valkey:
-                    var r = await RespClient.SendAsync(instance.Port, instance.Options.Password, ["PING"], cancellationToken: ct).ConfigureAwait(false);
-                    return r.Kind == RespReplyKind.Simple && r.Text == "PONG" ? Result(true, $"{Meta.DisplayName} 回應正常（PONG）") : Result(false, $"Port 已開啟，但 PING 失敗：{r.Text}");
+                    var r = await RespClient.SendAsync(i.Port, i.Options.Password, ["PING"], cancellationToken: ct).ConfigureAwait(false);
+                    return r.Kind == RespReplyKind.Simple && r.Text == "PONG" ? Res(true, $"{Meta.DisplayName} 回應正常（PONG）") : Res(false, $"Port 已開啟，但 PING 失敗：{r.Text}");
                 case DatabaseEngineType.MongoDb:
-                    var m = await MongoWireClient.RunCommandAsync(instance.Port, new BsonDocument { { "ping", 1 }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false);
-                    return MongoWireClient.IsOk(m) ? Result(true, $"MongoDB 回應正常（127.0.0.1:{instance.Port}）") : Result(false, $"Port 已開啟，但 ping 失敗：{m?["errmsg"] ?? "無回應"}");
+                    var m = await MongoWireClient.RunCommandAsync(i.Port, new() { { "ping", 1 }, { "$db", "admin" } }, cancellationToken: ct).ConfigureAwait(false);
+                    return MongoWireClient.IsOk(m) ? Res(true, $"MongoDB 回應正常（127.0.0.1:{i.Port}）") : Res(false, $"Port 已開啟，但 ping 失敗：{m?["errmsg"] ?? "無回應"}");
                 case DatabaseEngineType.MySql or DatabaseEngineType.MariaDb:
-                    var (_, mr) = await RunMySqlAdminAsync(instance, ["--connect-timeout=3", "ping"], ct).ConfigureAwait(false);
-                    if (mr is null) break;
-                    return mr.Succeeded ? Result(true, $"{Meta.DisplayName} 回應正常（127.0.0.1:{instance.Port}，帳號 {User(instance)}）") : Result(false, $"Port 已開啟，但 Ping／驗證失敗：{ProcessRunner.SummarizeErrorOutput(mr.Output)}");
+                    if ((await RunMySqlAdminAsync(i, ["--connect-timeout=3", "ping"], ct).ConfigureAwait(false)).Result is not { } mr) break;
+                    return mr.Succeeded ? Res(true, $"{Meta.DisplayName} 回應正常（127.0.0.1:{i.Port}，帳號 {User(i)}）") : Res(false, $"Port 已開啟，但 Ping／驗證失敗：{ProcessRunner.SummarizeErrorOutput(mr.Output)}");
                 case DatabaseEngineType.PostgreSql:
-                    if (ResolveSiblingBinary(["pg_isready.exe"], instance.ServerBinaryPath) is not { } isReady) break;
-                    if (await RunQuietlyAsync(new(isReady, ["-h", "127.0.0.1", "-p", PortStr(instance), "-U", User(instance), "-t", "3"]), ct).ConfigureAwait(false) is not { } pr) break;
-                    return pr.Succeeded ? Result(true, $"PostgreSQL 回應正常（127.0.0.1:{instance.Port}，帳號 {User(instance)}）") : Result(false, $"PostgreSQL 尚未接受連線：{ProcessRunner.SummarizeErrorOutput(pr.Output)}");
+                    if (ResolveSiblingBinary(["pg_isready.exe"], i.ServerBinaryPath) is not { } isReady || await RunQuietlyAsync(new(isReady, ["-h", "127.0.0.1", "-p", PortStr(i), "-U", User(i), "-t", "3"]), ct).ConfigureAwait(false) is not { } pr) break;
+                    return pr.Succeeded ? Res(true, $"PostgreSQL 回應正常（127.0.0.1:{i.Port}，帳號 {User(i)}）") : Res(false, $"PostgreSQL 尚未接受連線：{ProcessRunner.SummarizeErrorOutput(pr.Output)}");
             }
         }
-        catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or FormatException) { return Result(false, $"Port 已開啟，但通訊失敗：{e.Message}"); }
-        return Result(true, $"{Meta.DisplayName} TCP 連線正常（127.0.0.1:{instance.Port}）");
+        catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or FormatException) { return Res(false, $"Port 已開啟，但通訊失敗：{e.Message}"); }
+        return Res(true, $"{Meta.DisplayName} TCP 連線正常（127.0.0.1:{i.Port}）");
     }
 
-    public static string ConfigPath(string path) => SafeFormat.StripLineBreaks(path).Replace('\\', '/');
-    public static string PostgresQuote(string value) => SafeFormat.StripLineBreaks(value).Replace("\\", "\\\\").Replace("'", "''");
-    public static string PostgresHbaFile(InstanceDirectoryLayout layout) => Path.Combine(layout.ConfigDirectory, "pg_hba.conf");
+    public static string ConfigPath(string p) => SafeFormat.StripLineBreaks(p).Replace('\\', '/');
+    public static string PostgresQuote(string v) => SafeFormat.StripLineBreaks(v).Replace("\\", "\\\\").Replace("'", "''");
+    public static string PostgresHbaFile(InstanceDirectoryLayout l) => Path.Combine(l.ConfigDirectory, "pg_hba.conf");
+    public static IReadOnlyList<string> MySqlVersionSpecificOptions(SemanticVersion v) => (v.Major, v.Minor) switch { (5, _) => ["default-authentication-plugin = mysql_native_password"], (8, < 4) => ["mysqlx = 0", "default-authentication-plugin = mysql_native_password"], (8, _) => ["mysqlx = 0", "mysql_native_password = ON"], ( >= 9, _) => ["mysqlx = 0"], _ => [] };
+    public static string? ResolveSiblingBinary(IEnumerable<string> names, string serverPath) { if (Path.GetDirectoryName(serverPath) is not { Length: > 0 } b) return null; string[] dirs = Path.GetDirectoryName(b) is { } p ? [b, Path.Combine(p, "bin"), Path.Combine(p, "scripts")] : [b]; foreach (var n in names) foreach (var d in dirs) { var c = Path.Combine(d, n); if (File.Exists(c)) return c; } return null; }
 
-    public static IReadOnlyList<string> MySqlVersionSpecificOptions(SemanticVersion v) =>
-        (v.Major, v.Minor) switch
-        {
-            (5, _) => ["default-authentication-plugin = mysql_native_password"],
-            (8, < 4) => ["mysqlx = 0", "default-authentication-plugin = mysql_native_password"],
-            (8, _) => ["mysqlx = 0", "mysql_native_password = ON"],
-            ( >= 9, _) => ["mysqlx = 0"],
-            _ => [],
-        };
-
-    public static string? ResolveSiblingBinary(IEnumerable<string> names, string serverPath)
+    private async Task<(string? Admin, ProcessResult? Result)> RunMySqlAdminAsync(DatabaseInstance i, IReadOnlyList<string> tail, CancellationToken ct)
     {
-        if (Path.GetDirectoryName(serverPath) is not { Length: > 0 } binDir) return null;
-        string[] dirs = Path.GetDirectoryName(binDir) is { } parent ? [binDir, Path.Combine(parent, "bin"), Path.Combine(parent, "scripts")] : [binDir];
-        foreach (var name in names) foreach (var dir in dirs) { var c = Path.Combine(dir, name); if (File.Exists(c)) return c; }
-        return null;
-    }
-
-    private async Task<(string? Admin, ProcessResult? Result)> RunMySqlAdminAsync(DatabaseInstance instance, IReadOnlyList<string> tail, CancellationToken ct)
-    {
-        var admin = ResolveSiblingBinary(Engine == DatabaseEngineType.MariaDb ? ["mariadb-admin.exe", "mysqladmin.exe"] : ["mysqladmin.exe"], instance.ServerBinaryPath);
+        var admin = ResolveSiblingBinary(Engine == DatabaseEngineType.MariaDb ? ["mariadb-admin.exe", "mysqladmin.exe"] : ["mysqladmin.exe"], i.ServerBinaryPath);
         if (admin is null) return (null, null);
-        var env = string.IsNullOrEmpty(instance.Options.Password) ? new Dictionary<string, string>() : new Dictionary<string, string> { ["MYSQL_PWD"] = instance.Options.Password };
-        return (admin, await RunQuietlyAsync(new(admin, ["--no-defaults", "-h", "127.0.0.1", "-P", PortStr(instance), "-u", User(instance), .. tail]) { Environment = env }, ct).ConfigureAwait(false));
+        var env = string.IsNullOrEmpty(i.Options.Password) ? new Dictionary<string, string>() : new Dictionary<string, string> { ["MYSQL_PWD"] = i.Options.Password };
+        return (admin, await RunQuietlyAsync(new(admin, ["--no-defaults", "-h", "127.0.0.1", "-P", PortStr(i), "-u", User(i), .. tail]) { Environment = env }, ct).ConfigureAwait(false));
     }
 
-    private string User(DatabaseInstance instance) => string.IsNullOrEmpty(instance.Options.Username) ? Meta.DefaultUsername ?? string.Empty : instance.Options.Username;
-    private static string PortStr(DatabaseInstance instance) => instance.Port.ToString(CultureInfo.InvariantCulture);
-    private static int MemcachedMemoryMb(DatabaseInstance instance) => Math.Max(16, instance.Options.MemoryLimitMb);
-    private static string RequireExecutable(string path) => File.Exists(path) ? path : throw EngineException.BinaryNotFound(path);
+    public string User(DatabaseInstance i) => string.IsNullOrEmpty(i.Options.Username) ? Meta.DefaultUsername ?? string.Empty : i.Options.Username;
+    private static string PortStr(DatabaseInstance i) => i.Port.ToString(CultureInfo.InvariantCulture);
+    private static int MemcachedMemoryMb(DatabaseInstance i) => Math.Max(16, i.Options.MemoryLimitMb);
+    private static string RequireExe(string p) => File.Exists(p) ? p : throw EngineException.BinaryNotFound(p);
     private static string Join(IEnumerable<string> lines) => string.Join("\r\n", lines) + "\r\n";
+    private static async Task<ProcessResult?> RunQuietlyAsync(CommandSpec s, CancellationToken ct) { try { return await ProcessRunner.RunAsync(s, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); } catch (System.ComponentModel.Win32Exception) { return null; } }
+    private static bool TrySetNamedEvent(string name) { if (!OperatingSystem.IsWindows()) return false; try { using var h = EventWaitHandle.OpenExisting(name); return h.Set(); } catch (Exception e) when (e is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException) { return false; } }
+}
 
-    private static async Task<ProcessResult?> RunQuietlyAsync(CommandSpec spec, CancellationToken ct)
+public sealed record DatabaseClient(string Id, string Name, string Executable, IReadOnlyList<string> Folders, string ScoopApp, IReadOnlyList<DatabaseEngineType> Engines) { public bool Supports(DatabaseEngineType e) => Engines.Contains(e); }
+public sealed record DatabaseClientCommand(string ExecutablePath, IReadOnlyList<string> Arguments, string? CommandLine, bool PasswordLeftOut);
+
+public static class DatabaseClients
+{
+    private static readonly DatabaseEngineType[] SqlEngines = [DatabaseEngineType.MySql, DatabaseEngineType.MariaDb, DatabaseEngineType.PostgreSql];
+    public static DatabaseClient HeidiSql { get; } = new("heidisql", "HeidiSQL", "heidisql.exe", ["HeidiSQL"], "heidisql", SqlEngines);
+    public static DatabaseClient DBeaver { get; } = new("dbeaver", "DBeaver", "dbeaver.exe", ["DBeaver"], "dbeaver", SqlEngines);
+    public static IReadOnlyList<DatabaseClient> All { get; } = [HeidiSql, DBeaver];
+    public static IEnumerable<DatabaseClient> For(DatabaseEngineType e) => All.Where(c => c.Supports(e));
+    public static DatabaseClient? ById(string? id) => All.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+    public static IEnumerable<string> Candidates(DatabaseClient c, IEnumerable<string> installRoots, IEnumerable<string> scoopRoots) => installRoots.SelectMany(r => c.Folders.Select(f => Path.Combine(r, f, c.Executable))).Concat(scoopRoots.Select(s => Path.Combine(s, "apps", c.ScoopApp, "current", c.Executable)));
+    public static string? Find(string? chosen, IEnumerable<string?> candidates) => new[] { chosen }.Concat(candidates).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p) && Path.IsPathFullyQualified(p) && File.Exists(p));
+
+    public static DatabaseClientCommand Command(DatabaseClient client, string exe, DatabaseInstance inst)
     {
-        try { return await ProcessRunner.RunAsync(spec, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); }
-        catch (System.ComponentModel.Win32Exception) { return null; }
+        if (!client.Supports(inst.Engine)) throw new ArgumentException($"{client.Name} 不支援 {inst.Engine.DisplayName()}。", nameof(client));
+        var (user, pw, port, pg) = (EngineDriver.For(inst.Engine).User(inst), inst.Options.Password, inst.Port.ToString(CultureInfo.InvariantCulture), inst.Engine == DatabaseEngineType.PostgreSql);
+        if (client.Id == HeidiSql.Id)
+        {
+            List<string> parts = [$"--nettype={(pg ? 8 : 0)}", "--host=\"127.0.0.1\"", $"--port={port}"];
+            if (IsHeidiVal(user)) parts.Add($"--user=\"{user}\"");
+            var leftOut = !string.IsNullOrEmpty(pw) && !IsHeidiVal(pw);
+            if (!leftOut && !string.IsNullOrEmpty(pw)) parts.Add($"--password=\"{pw}\"");
+            if (pg) parts.Add("--databases=\"postgres\"");
+            return new(exe, [], string.Join(' ', parts), leftOut);
+        }
+        var driver = inst.Engine switch { DatabaseEngineType.MariaDb => "mariaDB", DatabaseEngineType.PostgreSql => "postgres-jdbc", _ => "mysql8" };
+        List<string> pairs = [$"driver={driver}", "host=127.0.0.1", $"port={port}"];
+        if (pg) pairs.Add("database=postgres");
+        if (IsDBeaverVal(user)) pairs.Add($"user={user}");
+        var dbLeftOut = !string.IsNullOrEmpty(pw) && !IsDBeaverVal(pw);
+        if (!dbLeftOut) { if (!string.IsNullOrEmpty(pw)) pairs.Add($"password={pw}"); pairs.Add("savePassword=true"); }
+        var name = string.Create(11 + inst.Name.Length, inst.Name, static (dst, src) => { "KuraTako · ".CopyTo(dst); for (var i = 0; i < src.Length; i++) { var ch = src[i]; dst[11 + i] = ch is '|' or '=' or '\u2028' or '\u2029' || char.IsControl(ch) ? ' ' : ch; } });
+        pairs.Add($"name={name}"); pairs.Add("connect=true");
+        return new(exe, ["-con", string.Join('|', pairs)], null, dbLeftOut);
     }
 
-    private static bool TrySetNamedEvent(string name)
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        try { using var handle = EventWaitHandle.OpenExisting(name); return handle.Set(); }
-        catch (Exception e) when (e is WaitHandleCannotBeOpenedException or UnauthorizedAccessException or IOException) { return false; }
-    }
+    private static bool IsHeidiVal(string v) => v.Length > 0 && v[0] != '-' && !v.Any(c => c == '"' || char.IsWhiteSpace(c) || char.IsControl(c));
+    private static bool IsDBeaverVal(string v) => v.Length > 0 && !v.Any(c => c is '|' or '=' or '\u2028' or '\u2029' || char.IsControl(c));
 }

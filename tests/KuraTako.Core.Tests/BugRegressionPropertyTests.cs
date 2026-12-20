@@ -1,6 +1,10 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using KuraTako.Core.Binaries;
@@ -9,6 +13,7 @@ using KuraTako.Core.Models;
 using KuraTako.Core.Networking;
 using KuraTako.Core.Processes;
 using KuraTako.Core.Protocols;
+using KuraTako.Core.Runtimes;
 using KuraTako.Core.Storage;
 
 namespace KuraTako.Core.Tests;
@@ -731,6 +736,712 @@ public class BugRegressionPropertyTests
         var settingsCs = File.ReadAllText(Path.Combine(appDir, "Views", "SettingsView.xaml.cs"));
         Assert.True(settingsCs.IndexOf("ScoopPromptSwitch.IsOn =", StringComparison.Ordinal) <
                     settingsCs.IndexOf("ScoopSwitch.Toggled +=", StringComparison.Ordinal));
+
+        // BUG-V2 / [Unreleased] static invariants:
+        var platformCs = File.ReadAllText(Path.Combine(appDir, "Platform", "WindowsPlatform.cs"));
+        // 1. OpenPowerShell must launch powershell.exe directly (never wt.exe, which silently fails when WT default profile is elevated).
+        Assert.DoesNotContain("wt.exe", platformCs);
+        // 2. Running-program detection resolves real image & directory paths across junctions (QueryFullProcessImageNameW + GetFinalPathNameByHandleW).
+        Assert.Contains("QueryFullProcessImageNameW", platformCs);
+        Assert.Contains("GetFinalPathNameByHandleW", platformCs);
+        Assert.Contains("QueryFullProcessImageNameW", iss);
+        Assert.Contains("GetFinalPathNameByHandleW", iss);
+        // 3. Scoop uninstall unlinks read-only reparse points non-recursively before `scoop uninstall scoop` (never enters persist targets).
+        Assert.Contains("Remove-ScoopLink", iss);
+        Assert.Contains("ReparsePoint", iss);
+        Assert.Contains("-R /L", iss);
+        Assert.True(iss.IndexOf("Remove-ScoopLink", StringComparison.Ordinal) < iss.IndexOf("& $scoop uninstall scoop", StringComparison.Ordinal));
+        var scoopUninstallScript = ScoopCli.DecodeScript(ScoopCli.UninstallScoop(@"C:\scoop", purge: false, "powershell.exe"));
+        Assert.Contains("Remove-ScoopLink", scoopUninstallScript);
+        Assert.Contains("-R /L", scoopUninstallScript);
+        Assert.True(scoopUninstallScript.IndexOf("Remove-ScoopLink", StringComparison.Ordinal) < scoopUninstallScript.IndexOf("uninstall scoop", StringComparison.Ordinal));
+        // 4. Installer uninstall options exit early on silent uninstall and never default-check destructive boxes.
+        Assert.Contains("if UninstallSilent() then Exit;", iss);
+        Assert.DoesNotContain("RemoveDataCheck.Checked := True", iss);
+        Assert.DoesNotContain("RemoveScoopCheck.Checked := True", iss);
+        // 5. Mid-scan rescan coalescing prevents missed newly installed Scoop packages.
+        var appStateCs = File.ReadAllText(Path.Combine(appDir, "ViewModels", "AppState.cs"));
+        Assert.Contains("_rescanAgain = true", appStateCs);
+        // 6. WindowsJunctions guards against ushort reparse-buffer truncation (CE-20).
+        Assert.Contains("ushort.MaxValue", platformCs);
+    }
+
+    // =========================================================================
+    // 7. VersionRange Algebra, Overflow-Freedom & Fast-Path Equivalence (CE-1, CE-2)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_VersionRange_OverflowFreeAndAlgebraicInvariants()
+    {
+        // Regression for CE-1 (int.MaxValue + 1 wraparound clamped to 0) and CE-2 ("|||" parsed as empty Any).
+        Assert.Null(VersionRange.Parse("18.0.0 ||| 20.0.0", VersionSyntax.Npm));
+        Assert.Null(VersionRange.Parse("||| 20.0.0", VersionSyntax.Npm));
+        Assert.Null(VersionRange.Parse("18.0.0 |||", VersionSyntax.Npm));
+
+        int[] edges = [0, 1, 2, 18, 22, (1 << 21) - 1, 1 << 21, (1 << 21) + 1, int.MaxValue - 1, int.MaxValue];
+        SemanticVersion PickVer(Random rng) => new(edges[rng.Next(edges.Length)], edges[rng.Next(edges.Length)], edges[rng.Next(edges.Length)]);
+
+        Prop.ForAll(rng => (
+            A: PickVer(rng),
+            B: PickVer(rng),
+            Probe: PickVer(rng),
+            Syntax: rng.Next(2) == 0 ? VersionSyntax.Npm : VersionSyntax.Composer),
+            s =>
+            {
+                var aStr = $"{s.A.Major}.{s.A.Minor}.{s.A.Patch}";
+                var bStr = $"{s.B.Major}.{s.B.Minor}.{s.B.Patch}";
+
+                // Reflexivity & non-overflow on all boundary operators including int.MaxValue.
+                Assert.True(VersionRange.Parse($"^{aStr}", s.Syntax)!.Contains(s.A));
+                Assert.True(VersionRange.Parse($"~{aStr}", s.Syntax)!.Contains(s.A));
+                Assert.True(VersionRange.Parse($"={aStr}", s.Syntax)!.Contains(s.A));
+                Assert.True(VersionRange.Parse($">={aStr}", s.Syntax)!.Contains(s.A));
+                Assert.True(VersionRange.Parse($"<={aStr}", s.Syntax)!.Contains(s.A));
+                Assert.False(VersionRange.Parse($">{aStr}", s.Syntax)!.Contains(s.A));
+                Assert.False(VersionRange.Parse($"<{aStr}", s.Syntax)!.Contains(s.A));
+                Assert.False(VersionRange.Parse($"!={aStr}", s.Syntax)!.Contains(s.A));
+
+                // Extreme upper bounds must never wrap around to 0.
+                Assert.False(VersionRange.Parse($">{int.MaxValue}", VersionSyntax.Npm)!.Contains(s.Probe));
+                Assert.True(VersionRange.Parse($"<={int.MaxValue}", VersionSyntax.Npm)!.Contains(s.Probe));
+                Assert.False(VersionRange.Parse($"!={int.MaxValue}", VersionSyntax.Npm)!.Contains(new SemanticVersion(int.MaxValue, s.Probe.Minor, s.Probe.Patch)));
+                if (s.Probe.Major < int.MaxValue)
+                    Assert.True(VersionRange.Parse($"!={int.MaxValue}", VersionSyntax.Npm)!.Contains(s.Probe));
+
+                // Boolean algebra: union (||) and intersection (space).
+                var rA = VersionRange.Parse($"^{aStr}", s.Syntax)!;
+                var rB = VersionRange.Parse($"~{bStr}", s.Syntax)!;
+                var rUnion = VersionRange.Parse($"^{aStr} || ~{bStr}", s.Syntax)!;
+                var rInter = VersionRange.Parse($"^{aStr} ~{bStr}", s.Syntax)!;
+                Assert.Equal(rA.Contains(s.Probe) || rB.Contains(s.Probe), rUnion.Contains(s.Probe));
+                Assert.Equal(rA.Contains(s.Probe) && rB.Contains(s.Probe), rInter.Contains(s.Probe));
+
+                // Hyphen range inclusivity & bounds.
+                var rHyp = VersionRange.Parse($"{aStr} - {bStr}", s.Syntax)!;
+                Assert.Equal(s.Probe >= s.A && s.Probe <= s.B, rHyp.Contains(s.Probe));
+            }, trials: 500);
+    }
+
+    // =========================================================================
+    // 8. PathSafety Canonical Fast-Path & RunningPrograms.Inside Binary Search (CE-3, 12, 13, 15, 16)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_PathSafety_CanonicalFastPathMatchesGetFullPathAndRootBoundary()
+    {
+        // Regression for CE-3 (drive root C:\) and CE-15 (IsCanonical fast-path soundness).
+        string[] roots = OperatingSystem.IsWindows() ? [@"C:\", @"D:\", @"C:\Users\amy", @"C:\php8", @"C:\php84\"] : ["/", "/tmp", "/tmp/php8", "/tmp/php84/"];
+        string[] segs = ["a", "A", "foo.bar", "foo ", "foo.", ".", "..", "bar\\baz", "bar/baz", "x..y", "a-b", "a_b", "dir\\..\\other", "a:b", " ", ""];
+
+        string MakePath(Random rng)
+        {
+            var r = roots[rng.Next(roots.Length)];
+            var depth = rng.Next(0, 4);
+            var sb = new StringBuilder(r);
+            for (var i = 0; i < depth; i++)
+            {
+                if (sb.Length > 0 && sb[^1] is not ('\\' or '/')) sb.Append(rng.Next(5) == 0 ? '/' : '\\');
+                sb.Append(segs[rng.Next(segs.Length)]);
+            }
+            if (rng.Next(3) == 0) sb.Append('\\');
+            return sb.ToString();
+        }
+
+        Prop.ForAll(rng => (Path: MakePath(rng), Dir: MakePath(rng)), pair =>
+        {
+            if (PathSafety.IsCanonical(pair.Path.AsSpan()))
+                Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(pair.Path)), PathSafety.NormalizeFull(pair.Path));
+            Assert.Equal(ReferenceIsWithin(pair.Path, pair.Dir), PathSafety.IsWithin(pair.Path, pair.Dir));
+        }, trials: 800);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.True(PathSafety.IsWithin(@"C:\foo\bar.exe", @"C:\"));
+            Assert.True(PathSafety.IsWithin(@"C:\", @"C:\"));
+            Assert.False(PathSafety.IsWithin(@"D:\foo", @"C:\"));
+            Assert.False(PathSafety.IsWithin(@"C:\php84\php.exe", @"C:\php8"));
+        }
+    }
+
+    [Fact]
+    public void Prop_RunningPrograms_InsideMatchesLinearIsWithinOracle()
+    {
+        // Regression for CE-16 (prefix-free sorted binary search + Windows LCP fast-reject vs linear PathSafety.IsWithin).
+        string[] segPool = ["users", "Users", "amy", "scoop", "apps", "php", "php8", "php-8", "php_8", "node", "current", "bin", "Program Files", "a.b", "..", "x"];
+        string[] drives = OperatingSystem.IsWindows() ? [@"C:\", @"D:\", @"c:\"] : ["/"];
+
+        string MakeDir(Random rng)
+        {
+            var sb = new StringBuilder(drives[rng.Next(drives.Length)]);
+            for (var i = 0; i < rng.Next(0, 5); i++)
+            {
+                if (sb[^1] is not ('\\' or '/')) sb.Append(rng.Next(6) == 0 ? '/' : Path.DirectorySeparatorChar);
+                sb.Append(segPool[rng.Next(segPool.Length)]);
+            }
+            if (rng.Next(3) == 0) sb.Append(Path.DirectorySeparatorChar);
+            return sb.ToString();
+        }
+
+        Prop.ForAll(rng => (
+            Dirs: Enumerable.Range(0, rng.Next(0, 12)).Select(_ => rng.Next(10) == 0 ? "  " : MakeDir(rng)).ToArray(),
+            Probes: Enumerable.Range(0, 15).Select(_ => MakeDir(rng)).Append(string.Empty).Append("   ").ToArray()),
+            s =>
+            {
+                var fast = RunningPrograms.Inside(s.Dirs);
+                foreach (var p in s.Probes)
+                    Assert.Equal(s.Dirs.Any(d => PathSafety.IsWithin(p, d)), fast(p));
+            }, trials: 350);
+    }
+
+    [Fact]
+    public void Prop_RunningPrograms_ArgumentsShortArgumentsAndSameAs()
+    {
+        // Regression for CE-12 (ShortArguments erasing "\\") and CE-13 (SameAs ignoring ImagePath).
+        Assert.Equal(@"\\ --watch", RunningPrograms.ShortArguments(@"\\ --watch"));
+        Assert.Equal(@"C:\ --port 80", RunningPrograms.ShortArguments(@"C:\ --port 80"));
+
+        Prop.ForAll(rng => (
+            Toks: Enumerable.Range(1, rng.Next(1, 6)).Select(_ => rng.Next(5) switch
+            {
+                0 => @"\\",
+                1 => @"C:\",
+                2 => $@"""C:\my dir\{Gen.SafeText(rng, 10).Trim().Replace('/', '_')} app.js""",
+                3 => $@"\\server\share\{Gen.SafeText(rng, 8).Replace(' ', '_')}",
+                _ => Gen.SafeText(rng, 12).Replace(' ', '_'),
+            }).Where(t => !string.IsNullOrWhiteSpace(t)).ToArray(),
+            Pid: rng.Next(1, 50000),
+            PathA: $@"C:\apps\a{rng.Next(100)}\php.exe",
+            PathB: $@"C:\apps\b{rng.Next(100)}\node.exe"),
+            s =>
+            {
+                var joined = string.Join(' ', s.Toks);
+                var shortened = RunningPrograms.ShortArguments(joined);
+                Assert.NotNull(shortened);
+                if (s.Toks.Length > 0) Assert.False(string.IsNullOrWhiteSpace(shortened));
+
+                var p1 = new RunningProgram(s.Pid, s.PathA, "php -S 127.0.0.1:8000", [8000]);
+                var p2 = new RunningProgram(s.Pid, s.PathB, "php -S 127.0.0.1:8000", [8000]);
+                Assert.True(RunningPrograms.SameAs([p1], [p1 with { }]));
+                Assert.False(RunningPrograms.SameAs([p1], [p2]));
+            }, trials: 300);
+    }
+
+    // =========================================================================
+    // 9. RuntimeDefaults PATH Invariants & RuntimeTerminal (CE-3, CE-4, CE-5, CE-21)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_RuntimeDefaults_PathOperationsOrderIdempotenceAndQuotedStatus()
+    {
+        // Regression for CE-3 (drive root), CE-4 (quoted User PATH in Status), and CE-5 (WithEntriesFirst order).
+        static string Expand(string v) => v.Replace("%USERPROFILE%", @"C:\Users\amy", StringComparison.OrdinalIgnoreCase);
+        string[] pool = [
+            @"C:\Tools\a", @"C:\Tools\b", @"%USERPROFILE%\scoop\shims", @"""C:\Quoted Dir\bin""",
+            @"C:\Users\amy\AppData\Local\KuraTako\runtimes\node\current",
+            @"C:\Users\amy\AppData\Local\KuraTako\runtimes\node\current\bin",
+            @"C:\Users\amy\AppData\Local\KuraTako\runtimes\php\current",
+            @"C:\Users\amy\AppData\Local\KuraTako\runtimes\node\current\",
+            @"""C:\Users\amy\AppData\Local\KuraTako\runtimes\node\current\bin""",
+        ];
+        string[] targets = [@"C:\Users\amy\AppData\Local\KuraTako\runtimes\node\current", @"C:\Users\amy\AppData\Local\KuraTako\runtimes\node\current\bin"];
+        string[] also = [@"C:\Users\amy\AppData\Local\KuraTako\runtimes\php\current"];
+
+        Prop.ForAll(rng => string.Join(';', Enumerable.Range(0, rng.Next(0, 10)).Select(_ => pool[rng.Next(pool.Length)])), path =>
+        {
+            var r1 = RuntimeDefaults.WithEntriesFirst(path, targets, Expand, also);
+            var r2 = RuntimeDefaults.WithEntriesFirst(r1, targets, Expand, also);
+            // Idempotence AND exact ReferenceEquals preservation on unchanged PATH.
+            Assert.True(ReferenceEquals(r1, r2), $"Not idempotent/ReferenceEquals:\nr1={r1}\nr2={r2}");
+
+            // Targets appear strictly in exact order (targets[0] before targets[1]) and before any non-also entry.
+            var parts = r1.Split(';', StringSplitOptions.RemoveEmptyEntries);
+            var i0 = Array.FindIndex(parts, p => string.Equals(PathSafety.NormalizeFull(Expand(p).Trim().Trim('"')), targets[0], StringComparison.OrdinalIgnoreCase));
+            var i1 = Array.FindIndex(parts, p => string.Equals(PathSafety.NormalizeFull(Expand(p).Trim().Trim('"')), targets[1], StringComparison.OrdinalIgnoreCase));
+            Assert.True(i0 >= 0 && i1 > i0, $"Order violated: i0={i0}, i1={i1} in {r1}");
+            Assert.DoesNotContain(parts[(i1 + 1)..], p => targets.Contains(PathSafety.NormalizeFull(Expand(p).Trim().Trim('"')), StringComparer.OrdinalIgnoreCase));
+
+            // WithoutEntries removes all targets and is idempotent.
+            var w1 = RuntimeDefaults.WithoutEntries(r1, targets, Expand);
+            var w2 = RuntimeDefaults.WithoutEntries(w1, targets, Expand);
+            Assert.True(ReferenceEquals(w1, w2));
+            if (w1 is not null)
+                Assert.DoesNotContain(w1.Split(';'), p => targets.Contains(PathSafety.NormalizeFull(Expand(p).Trim().Trim('"')), StringComparer.OrdinalIgnoreCase));
+        }, trials: 350);
+
+        // CE-3: WithoutEntriesInside works with drive root C:\.
+        if (OperatingSystem.IsWindows())
+            Assert.Equal(@"D:\keep", RuntimeDefaults.WithoutEntriesInside(@"C:\a;D:\keep;C:\b\c", @"C:\", Expand));
+
+        // CE-4: Status recognizes quoted User PATH entry as IsManaged.
+        var tmp = TestData.TempDirectory();
+        try
+        {
+            var paths = new StoragePaths(tmp);
+            var phpDir = Path.Combine(tmp, "php84");
+            TestData.Touch(phpDir, "php.exe");
+            var link = paths.RuntimeLink(RuntimeType.Php);
+            var env = new FakeUserEnv { UserPath = $"\"{link}\";C:\\other" };
+            var junctions = new FakeJunctions();
+            junctions.Create(link, phpDir);
+            var st = new RuntimeDefaults(paths, env, junctions).Status(RuntimeType.Php);
+            Assert.True(st.IsManaged);
+            Assert.Equal(phpDir, st.Target);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void Prop_RuntimeTerminal_ScriptQuotesSafelyRejectsSemicolonAndNpmPrefix()
+    {
+        // Regression for CE-21 (NpmGlobalPrefix last valid line, single quotes & ; comments) and RuntimeTerminal quoting.
+        Prop.ForAll(rng => (Dir: Gen.NastyString(rng, 25), Work: Gen.NastyString(rng, 25)), s =>
+        {
+            var root = $@"C:\rt\{s.Dir.Replace('\r', '_').Replace('\n', '_').Replace('\0', '_')}";
+            var rt = new InstalledRuntime { Runtime = RuntimeType.Php, Version = "8.4.1", Source = BinarySource.Custom, RootDirectory = root, ExecutablePath = Path.Combine(root, "php.exe") };
+            if (root.Contains(';')) Assert.Throws<InvalidOperationException>(() => RuntimeTerminal.Script(rt, s.Work));
+            else
+            {
+                var script = RuntimeTerminal.Script(rt, s.Work);
+                Assert.DoesNotContain(script, c => c is '\r' or '\n' or '\0' or '\u2028' or '\u2029');
+                Assert.Contains("Remove-Item Env:PHPRC", script);
+            }
+        }, trials: 250);
+
+        // CE-21: npmrc parsing takes last valid existing prefix and handles quotes/comments.
+        var tmp = TestData.TempDirectory();
+        try
+        {
+            var validDir = Path.Combine(tmp, "npm-global");
+            Directory.CreateDirectory(validDir);
+            var nodeRoot = Path.Combine(tmp, "node");
+            var npmrc = Path.Combine(nodeRoot, "node_modules", "npm", "npmrc");
+            Directory.CreateDirectory(Path.GetDirectoryName(npmrc)!);
+            File.WriteAllText(npmrc, $"; comment\nprefix = C:\\does-not-exist-999\nprefix = '{validDir}' ; inline\n");
+            Assert.Equal(validDir, RuntimeTerminal.NpmGlobalPrefix(nodeRoot));
+            File.WriteAllText(npmrc, $"prefix = {validDir} ; trailing comment\n");
+            Assert.Equal(validDir, RuntimeTerminal.NpmGlobalPrefix(nodeRoot));
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    // =========================================================================
+    // 10. PhpExtensions SIMD Parse Oracle & INI Injection Resistance (CE-9, 10, 17, 23)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_PhpExtensions_FastParseMatchesOracleAndRenderNeverInjects()
+    {
+        // Regression for CE-9 (BOM + spaces), CE-10 (INI injection/quote breakout), CE-17 & CE-23 (\r line endings).
+        string[] lineTemplates = [
+            "; comment line", "# hash comment", "", "   ", "[PHP]", "[PATH=C:\\site]", "[HOST=example.com]", "[[PATH=C:\\x]]",
+            "extension=pdo_mysql", "  EXTENSION = \"php_openssl.dll\" ; ok", "\uFEFF  extension='mbstring'",
+            "extension_dir = \"ext\"", "extension_dir = ext ; comment", "extension_dir = ''", "extension=\"\"",
+            "opcache.enable=1", "error_reporting = E_ALL", "extension_fake=nope", "extension=foo ; bar=baz",
+        ];
+        string[] eols = ["\n", "\r\n", "\r"];
+
+        Prop.ForAll(rng =>
+        {
+            var sb = new StringBuilder();
+            if (rng.Next(2) == 0) sb.Append('\uFEFF');
+            var count = rng.Next(1, 35);
+            for (var i = 0; i < count; i++)
+            {
+                if (rng.Next(4) == 0) sb.Append("  ");
+                sb.Append(lineTemplates[rng.Next(lineTemplates.Length)]);
+                sb.Append(eols[rng.Next(eols.Length)]);
+            }
+            return sb.ToString();
+        }, ini =>
+        {
+            var actual = PhpExtensions.Parse(ini);
+            var expected = ReferenceParsePhpIni(ini);
+            Assert.Equal(expected.Extensions, actual.Extensions);
+            Assert.Equal(expected.ExtensionDirectory, actual.ExtensionDirectory);
+        }, Prop.ShrinkString, trials: 400);
+
+        // CE-10: Render must never allow INI directive injection or quote breakout.
+        Prop.ForAll(rng => Enumerable.Range(0, rng.Next(1, 8)).Select(_ => Gen.NastyString(rng, 25)).ToArray(), exts =>
+        {
+            var rendered = PhpExtensions.Render(setsExtDir: true, exts);
+            foreach (var line in rendered.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+                Assert.True(line.StartsWith(';') || line.StartsWith("extension_dir = ", StringComparison.Ordinal) || line.StartsWith("extension=", StringComparison.Ordinal),
+                    $"Injected INI line: {line}");
+            var parsed = PhpExtensions.Parse(rendered);
+            Assert.True(parsed.Extensions.Count <= exts.Length);
+        }, trials: 300);
+
+        // Zero-duplicates & atomic write invariant on Save -> Read.
+        var tmp = TestData.TempDirectory();
+        try
+        {
+            TestData.Touch(tmp, @"ext\php_openssl.dll");
+            TestData.Touch(tmp, @"ext\php_mbstring.dll");
+            File.WriteAllText(Path.Combine(tmp, "php.ini"), "extension=openssl\r\n");
+            var cfg = PhpExtensions.ConfigFile(tmp);
+            Directory.CreateDirectory(Path.GetDirectoryName(cfg)!);
+            File.WriteAllText(cfg, "extension=php_openssl.dll\r\nextension=php_mbstring.dll\r\n");
+            var before = PhpExtensions.Read(tmp);
+            Assert.Single(before.Duplicates);
+            PhpExtensions.Save(before, new HashSet<string>(["openssl", "mbstring"]));
+            var after = PhpExtensions.Read(tmp);
+            Assert.Empty(after.Duplicates);
+            Assert.DoesNotContain(Directory.EnumerateFiles(Path.GetDirectoryName(cfg)!), f => f.EndsWith(".tmp", StringComparison.Ordinal));
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    // =========================================================================
+    // 11. RuntimeReleases, RuntimeInstaller ZipSlip, ReadTail, Scoop & Clients (CE-6, 7, 8, 11, 14, 18, 24, 26)
+    // =========================================================================
+
+    [Fact]
+    public void Prop_RuntimeReleases_ParseTotalityFilesystemSafetyAndFindChecksumOracle()
+    {
+        // Regression for CE-6 (non-object JSON), CE-7 (path safety on FolderName/FileName), CE-18/24/26 (FindChecksum oracle).
+        var archs = new[] { Architecture.X64, Architecture.Arm64, Architecture.X86 };
+        string[] hostilePhpJsons = [
+            "[]", "null", "123", "\"str\"", "{}",
+            "{\"8.4\": null}", "{\"8.4\": []}", "{\"8.4\": {\"version\": \"8..4\", \"ts-vs17-x64\": {\"zip\": {\"path\": \"php.zip\", \"sha256\": \"" + new string('a', 64) + "\"}}}}",
+            "{\"8.4\": {\"version\": \"" + new string('9', 120) + "\", \"ts-vs17-x64\": {\"zip\": {\"path\": \"php.zip\", \"sha256\": \"" + new string('a', 64) + "\"}}}}",
+            "{\"8.4\": {\"version\": \"8.4.1\", \"ts-vs17-x64\": {\"zip\": {\"path\": \"CON.zip\", \"sha256\": \"" + new string('a', 64) + "\"}}}}",
+            "{\"8.4\": {\"version\": \"8.4.1\", \"ts-vs17-x64\": {\"zip\": {\"path\": \"..zip\", \"sha256\": \"" + new string('a', 64) + "\"}}}}",
+            "{\"8.4\": {\"version\": \"8.4.1\", \"ts-vs17-x64\": {\"zip\": {\"path\": \"../evil.zip\", \"sha256\": \"" + new string('a', 64) + "\"}}}}",
+            "{\"8.4\": {\"version\": \"8.4.1\", \"nts-vs17-x64\": {\"zip\": {\"path\": \"php-8.4.1-nts.zip\", \"sha256\": \"" + new string('A', 64) + "\"}}}}",
+        ];
+        string[] hostileNodeJsons = [
+            "{}", "null", "123", "[]", "[null, 1, []]",
+            "[{\"version\":\"v22..1\",\"files\":[\"win-x64-zip\"]}]",
+            "[{\"version\":\"v" + new string('1', 120) + "\",\"files\":[\"win-x64-zip\"]}]",
+            "[{\"version\":\"v22.14.0\",\"date\":\"2026-02-30\",\"files\":[\"win-x64-zip\"],\"lts\":false}]",
+            "[{\"version\":\"v22.14.0\",\"date\":\"2026-02-15\",\"files\":[\"win-x64-zip\",\"win-arm64-zip\"],\"lts\":\"Jod\"}]",
+        ];
+        var paths = new StoragePaths(Path.Combine(Path.GetTempPath(), "kuratako-prop-paths"));
+        foreach (var arch in archs)
+        {
+            foreach (var json in hostilePhpJsons)
+                foreach (var r in RuntimeReleases.ParsePhp(json, arch))
+                {
+                    Assert.True(PathSafety.IsSafePathComponent(r.FolderName));
+                    Assert.True(PathSafety.IsSafePathComponent(r.FileName));
+                    Assert.True(PathSafety.IsWithin(paths.ManagedRuntimeDirectory(r.Runtime, r.FolderName), paths.BinDirectory));
+                }
+            foreach (var json in hostileNodeJsons)
+                foreach (var r in RuntimeReleases.ParseNode(json, arch))
+                {
+                    Assert.True(PathSafety.IsSafePathComponent(r.FolderName));
+                    Assert.True(PathSafety.IsSafePathComponent(r.FileName));
+                    Assert.True(PathSafety.IsWithin(paths.ManagedRuntimeDirectory(r.Runtime, r.FolderName), paths.BinDirectory));
+                }
+        }
+
+        // Tail-anchor FindChecksum vs StringReader reference oracle across random SHASUMS256 layouts.
+        string[] names = ["node-v22.14.0-win-x64.zip", "node-v22.14.0-win-x64.zip.asc", "a.zip", "b.zip", "bad\nname.zip", ""];
+        string[] eols = ["\n", "\r\n", "\r"];
+        Prop.ForAll(rng =>
+        {
+            var sb = new StringBuilder();
+            var lines = rng.Next(1, 20);
+            for (var i = 0; i < lines; i++)
+            {
+                var sha = rng.Next(5) == 0 ? "not-a-sha" : string.Concat(Enumerable.Range(0, 64).Select(_ => "0123456789abcdefABCDEF"[rng.Next(22)]));
+                var sep = rng.Next(3) switch { 0 => "  ", 1 => " *", _ => "\t" };
+                var file = names[rng.Next(4)];
+                sb.Append(sha).Append(sep).Append(file).Append(rng.Next(3) == 0 ? "  " : "").Append(eols[rng.Next(eols.Length)]);
+            }
+            return (Doc: sb.ToString(), Target: names[rng.Next(names.Length)]);
+        }, s =>
+        {
+            Assert.Equal(ReferenceFindChecksum(s.Doc, s.Target), RuntimeReleases.FindChecksum(s.Doc, s.Target));
+        }, trials: 400);
+    }
+
+    [Fact]
+    public async Task Prop_RuntimeInstaller_ZipSlipRefusedCrossPlatform()
+    {
+        // Regression for CE-8 (Zip Slip cross-platform check + "." entry + overflow-safe total).
+        string[] evilEntries = ["../escape.txt", "a/../../escape.txt", "..\\escape.txt", "../files2/escape.txt", "sub/../../../escape.txt"];
+        foreach (var entryName in evilEntries)
+        {
+            var tmp = TestData.TempDirectory();
+            try
+            {
+                byte[] zipBytes;
+                using (var ms = new MemoryStream())
+                {
+                    using (var z = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                    {
+                        var e = z.CreateEntry(entryName);
+                        using var sw = new StreamWriter(e.Open());
+                        sw.Write("pwned");
+                    }
+                    zipBytes = ms.ToArray();
+                }
+                var sha = Convert.ToHexStringLower(SHA256.HashData(zipBytes));
+                var rel = new RuntimeRelease(RuntimeType.Node, "22.14.0", null, "node-v22.14.0-win-x64.zip", [new("https://example.test/n.zip")], sha, null);
+                var paths = new StoragePaths(tmp);
+                using var http = new HttpClient(new StaticBytesHandler(zipBytes));
+                var installer = new RuntimeInstaller(paths, http);
+                await Assert.ThrowsAsync<InvalidDataException>(() => installer.InstallAsync(rel, cancellationToken: TestContext.Current.CancellationToken));
+                Assert.False(Directory.Exists(installer.TargetDirectory(rel)));
+                Assert.False(File.Exists(Path.Combine(paths.DownloadsDirectory, "escape.txt")));
+            }
+            finally { Directory.Delete(tmp, true); }
+        }
+    }
+
+    [Fact]
+    public void Prop_ReadTail_NeverTruncatesCompleteLinesWithinMaxBytes()
+    {
+        // Regression for CE-11 (single long line > 4096 bytes truncated when maxLines == 1 and window < cap).
+        var tmp = TestData.TempDirectory();
+        try
+        {
+            Prop.ForAll(rng => (
+                Lines: Enumerable.Range(1, rng.Next(1, 8)).Select(i => $"L{i}_" + new string((char)('a' + i % 26), rng.Next(10, 6500))).ToArray(),
+                MaxLines: rng.Next(1, 5),
+                Bom: rng.Next(2) == 0,
+                Eol: rng.Next(3) switch { 0 => "\n", 1 => "\r\n", _ => "\r" }),
+                s =>
+                {
+                    var file = Path.Combine(tmp, "tail.log");
+                    var text = string.Join(s.Eol, s.Lines) + s.Eol;
+                    File.WriteAllText(file, text, new UTF8Encoding(s.Bom));
+                    var got = InstanceProcessManager.ReadTail(file, s.MaxLines, maxBytes: 256 * 1024);
+                    var expected = s.Lines.TakeLast(s.MaxLines).ToList();
+                    Assert.Equal(expected, got);
+                }, trials: 80);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void Prop_ScoopMutualExclusion_DisjointMatching_RetryAndRemovalConfinement()
+    {
+        // Formal invariant 1: DatabaseEngineType.MatchScoopApp and RuntimeType.MatchScoopApp are strictly disjoint.
+        Prop.ForAll(rng => rng.Next(3) == 0 ? ScoopCatalog.All[rng.Next(ScoopCatalog.All.Count)].Name : Gen.SafeText(rng, 20), name =>
+        {
+            Assert.False(DatabaseEngineTypeExtensions.MatchScoopApp(name) is not null && RuntimeTypeExtensions.MatchScoopApp(name) is not null,
+                $"Ambiguous Scoop app name matched both engine and runtime: {name}");
+        }, trials: 500);
+
+        // Formal invariant 2: ScoopCli.IsInstalled(r, p) and ScoopCli.IsUnfinished(r, p) are mutually exclusive.
+        var tmp = TestData.TempDirectory();
+        try
+        {
+            for (var state = 0; state < 5; state++)
+            {
+                var root = Path.Combine(tmp, $"s{state}");
+                var appDir = Path.Combine(root, "apps", "mariadb");
+                var cur = Path.Combine(appDir, "current");
+                if (state >= 1) Directory.CreateDirectory(appDir);
+                if (state >= 2) Directory.CreateDirectory(cur);
+                if (state == 3) File.WriteAllText(Path.Combine(cur, "manifest.json"), "{}");
+                if (state == 4) File.WriteAllText(Path.Combine(cur, "scoop-manifest.json"), "{}");
+                var inst = ScoopCli.IsInstalled(root, "mariadb");
+                var unfin = ScoopCli.IsUnfinished(root, "mariadb");
+                Assert.False(inst && unfin);
+                Assert.Equal(state >= 3, inst);
+                Assert.Equal(state is 1 or 2, unfin);
+            }
+
+            // Formal invariant 3 (CE-14): BinaryRemoval strictly confines Scoop and ManagedDownload to strict children.
+            var paths = new StoragePaths(Path.Combine(tmp, "home"));
+            var scoopRoot = Path.Combine(tmp, "scoop");
+            var parentBinDir = Path.Combine(paths.BinDirectory, "php");
+            var childBinDir = Path.Combine(parentBinDir, "8.4.5");
+            var parentScoopDir = Path.Combine(scoopRoot, "apps", "php");
+            var childScoopDir = Path.Combine(parentScoopDir, "8.4.5");
+            Assert.Null(BinaryRemoval.For(new InstalledRuntime { Runtime = RuntimeType.Php, Version = "8.4", Source = BinarySource.ManagedDownload, RootDirectory = parentBinDir, ExecutablePath = Path.Combine(parentBinDir, "php.exe") }, scoopRoot, paths));
+            Assert.NotNull(BinaryRemoval.For(new InstalledRuntime { Runtime = RuntimeType.Php, Version = "8.4.5", Source = BinarySource.ManagedDownload, RootDirectory = childBinDir, ExecutablePath = Path.Combine(childBinDir, "php.exe") }, scoopRoot, paths));
+            Assert.Null(BinaryRemoval.For(new InstalledRuntime { Runtime = RuntimeType.Php, Version = "8.4", Source = BinarySource.Scoop, PackageName = "php", RootDirectory = parentScoopDir, ExecutablePath = Path.Combine(parentScoopDir, "php.exe") }, scoopRoot, paths));
+            Assert.NotNull(BinaryRemoval.For(new InstalledRuntime { Runtime = RuntimeType.Php, Version = "8.4.5", Source = BinarySource.Scoop, PackageName = "php", RootDirectory = childScoopDir, ExecutablePath = Path.Combine(childScoopDir, "php.exe") }, scoopRoot, paths));
+        }
+        finally { Directory.Delete(tmp, true); }
+
+        // Shim failure <-> DescribeFailure hint <-> RetryDelay consistency.
+        Prop.ForAll(rng => (
+            Shim: rng.Next(2) == 0,
+            Retries: rng.Next(-1, 5),
+            Noise: Gen.SafeText(rng, 25)),
+            s =>
+            {
+                var outText = s.Shim ? $"Installing...\nCan't shim '{s.Noise}': File doesn't exist.\nAbort.\n#< CLIXML\n" : $"INFO {s.Noise}\nERROR Failed {s.Noise}\n";
+                Assert.Equal(s.Shim, ScoopCli.IsShimFailure(outText));
+                Assert.Equal(s.Shim, ScoopCli.DescribeFailure(outText).Contains(ScoopCli.ShimFailureHint, StringComparison.Ordinal));
+                var delay = ScoopCli.RetryDelay(outText, s.Retries);
+                Assert.Equal(s.Shim && s.Retries >= 0 && s.Retries < ScoopCli.ShimRetryDelays.Count, delay is not null);
+            }, trials: 250);
+    }
+
+    [Fact]
+    public void Prop_BinaryScanner_ParsePeBytesTotalityAndScoopCacheInvalidation()
+    {
+        // Formal invariant: ParsePeBytes is total over arbitrary byte sequences (never throws).
+        Prop.ForAll(rng => Gen.Bytes(rng, 256), bytes =>
+        {
+            _ = BinaryScanner.ParsePeBytes(bytes);
+        }, Prop.ShrinkBytes, trials: 500);
+
+        // Exact PE machine-code verification including hostile e_lfanew offsets.
+        foreach (var badOff in new[] { -1, 0, 63, int.MaxValue - 2, int.MaxValue, 128 })
+        {
+            var buf = new byte[128]; buf[0] = (byte)'M'; buf[1] = (byte)'Z';
+            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(0x3C), badOff);
+            Assert.Null(BinaryScanner.ParsePeBytes(buf));
+        }
+        foreach (var (code, arch) in new (ushort, Architecture?)[] { (0x8664, Architecture.X64), (0x014C, Architecture.X86), (0xAA64, Architecture.Arm64), (0x1234, null) })
+        {
+            var buf = new byte[0x80]; buf[0] = (byte)'M'; buf[1] = (byte)'Z';
+            BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(0x3C), 0x40);
+            "PE\0\0"u8.CopyTo(buf.AsSpan(0x40));
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(0x44), code);
+            Assert.Equal(arch, BinaryScanner.ParsePeBytes(buf));
+        }
+
+        // Scoop cache invalidation across unfinished -> installed -> deleted lifecycle (v0.2.0 bug fix).
+        var tmp = TestData.TempDirectory();
+        try
+        {
+            var paths = new StoragePaths(Path.Combine(tmp, "home"));
+            var scoop = Path.Combine(tmp, "scoop");
+            var cur = Path.Combine(scoop, "apps", "php84", "current");
+            TestData.Touch(cur, "php.exe");
+            var scanner = new BinaryScanner(paths);
+            Assert.Empty(scanner.ScanRuntimes([scoop], [])); // Unfinished (no manifest)
+            File.WriteAllText(Path.Combine(cur, "scoop-manifest.json"), """{"version":"8.4.5"}""");
+            var found = scanner.ScanRuntimes([scoop], []);
+            Assert.Single(found);
+            Assert.Equal("8.4.5", found[0].Version);
+            File.Delete(Path.Combine(cur, "php.exe"));
+            Assert.Empty(scanner.ScanRuntimes([scoop], [])); // Deleted
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void Prop_DatabaseClients_LoopbackOnlyAndNoCommandInjection()
+    {
+        // Regression for [Unreleased] HeidiSQL & DBeaver command construction safety.
+        DatabaseEngineType[] sqlEngines = [DatabaseEngineType.MySql, DatabaseEngineType.MariaDb, DatabaseEngineType.PostgreSql];
+        Prop.ForAll(rng => (
+            Engine: sqlEngines[rng.Next(sqlEngines.Length)],
+            Client: DatabaseClients.All[rng.Next(DatabaseClients.All.Count)],
+            Name: Gen.NastyString(rng, 25),
+            User: Gen.NastyString(rng, 18),
+            Password: Gen.NastyString(rng, 18),
+            Port: rng.Next(PortScanner.MinPort, PortScanner.MaxPort + 1)),
+            s =>
+            {
+                var inst = TestData.Instance(s.Engine, options: new InstanceOptions { Username = s.User, Password = s.Password }) with { Name = s.Name, Port = s.Port };
+                var cmd = DatabaseClients.Command(s.Client, @"C:\tools\client.exe", inst);
+                if (s.Client == DatabaseClients.HeidiSql)
+                {
+                    Assert.NotNull(cmd.CommandLine);
+                    Assert.Contains("--host=\"127.0.0.1\"", cmd.CommandLine);
+                    Assert.Contains($"--port={s.Port}", cmd.CommandLine);
+                    Assert.DoesNotContain(cmd.CommandLine, c => char.IsControl(c));
+                    // Double quotes must always be balanced.
+                    Assert.Equal(0, cmd.CommandLine.Count(c => c == '"') % 2);
+                    if (!string.IsNullOrEmpty(s.Password) && (s.Password[0] == '-' || s.Password.Any(c => c == '"' || char.IsWhiteSpace(c) || char.IsControl(c))))
+                        Assert.True(cmd.PasswordLeftOut);
+                }
+                else
+                {
+                    Assert.Null(cmd.CommandLine);
+                    Assert.Equal(2, cmd.Arguments.Count);
+                    Assert.Equal("-con", cmd.Arguments[0]);
+                    var con = cmd.Arguments[1];
+                    Assert.Contains("host=127.0.0.1|", con);
+                    Assert.DoesNotContain(con, c => char.IsControl(c) || c is '\u2028' or '\u2029');
+                    // Every pipe-separated pair must have exactly one '='.
+                    Assert.All(con.Split('|'), pair => Assert.Equal(1, pair.Count(c => c == '=')));
+                    if (!string.IsNullOrEmpty(s.Password) && s.Password.Any(c => c is '|' or '=' or '\u2028' or '\u2029' || char.IsControl(c)))
+                        Assert.True(cmd.PasswordLeftOut);
+                }
+            }, trials: 400);
+    }
+
+    // --- Reference Oracles & Test Doubles for Sections 7–11 ---
+
+    private static bool ReferenceIsWithin(string? path, string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(directory)) return false;
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            var dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            if (full.Length < dir.Length) return false;
+            if (full.Length == dir.Length) return full.Equals(dir, PathSafety.PathComparison);
+            return full.StartsWith(dir, PathSafety.PathComparison) && (dir[^1] == Path.DirectorySeparatorChar || full[dir.Length] == Path.DirectorySeparatorChar);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
+    private static PhpIniFacts ReferenceParsePhpIni(string text)
+    {
+        List<string> exts = []; string? extDir = null; var skipping = false;
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } raw)
+        {
+            var line = raw.TrimStart('\uFEFF', ' ', '\t').Trim();
+            while (line.Length > 0 && (char.IsWhiteSpace(line[0]) || line[0] == '\uFEFF')) line = line[1..];
+            if (line.Length == 0 || line[0] is ';' or '#') continue;
+            if (line[0] == '[') { var sec = line.TrimStart('[').TrimStart(); skipping = sec.StartsWith("PATH=", StringComparison.OrdinalIgnoreCase) || sec.StartsWith("HOST=", StringComparison.OrdinalIgnoreCase); continue; }
+            if (skipping) continue;
+            var eq = line.IndexOf('='); if (eq <= 0) continue;
+            var key = line[..eq].Trim();
+            var rawVal = line[(eq + 1)..].Trim();
+            string val;
+            if (rawVal.Length > 0 && rawVal[0] is '"' or '\'') { var end = rawVal.IndexOf(rawVal[0], 1); val = end > 1 ? rawVal[1..end] : string.Empty; }
+            else { var c = rawVal.IndexOf(';'); val = (c >= 0 ? rawVal[..c] : rawVal).Trim(); }
+            if (val.Length == 0) continue;
+            if (key.Equals("extension", StringComparison.OrdinalIgnoreCase)) exts.Add(val);
+            else if (key.Equals("extension_dir", StringComparison.OrdinalIgnoreCase)) extDir = val;
+        }
+        return new(exts, extDir);
+    }
+
+    private static string? ReferenceFindChecksum(string shasums, string fileName)
+    {
+        if (string.IsNullOrEmpty(fileName)) return null;
+        using var reader = new StringReader(shasums);
+        while (reader.ReadLine() is { } raw)
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            var sp = 0; while (sp < line.Length && !char.IsWhiteSpace(line[sp])) sp++;
+            if (sp != 64 || sp >= line.Length) continue;
+            var sha = line[..64];
+            if (!sha.All(char.IsAsciiHexDigit)) continue;
+            var name = line[sp..].TrimStart().TrimStart('*');
+            if (name == fileName) return sha.ToLowerInvariant();
+        }
+        return null;
+    }
+
+    private sealed class FakeUserEnv : IUserEnvironment
+    {
+        public string? UserPath { get; set; }
+        public string? GetUser(string name) => name.Equals("Path", StringComparison.OrdinalIgnoreCase) ? UserPath : null;
+        public void SetUser(string name, string? value) { if (name.Equals("Path", StringComparison.OrdinalIgnoreCase)) UserPath = value; }
+        public string? GetMachine(string name) => null;
+        public string Expand(string value) => value;
+        public void Broadcast() { }
+    }
+
+    private sealed class FakeJunctions : IJunctions
+    {
+        private readonly Dictionary<string, string> _map = new(StringComparer.OrdinalIgnoreCase);
+        public void Create(string link, string target) => _map[link] = target;
+        public string? Target(string link) => _map.GetValueOrDefault(link);
+        public void Delete(string link) => _map.Remove(link);
+    }
+
+    private sealed class StaticBytesHandler(byte[] bytes) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
     }
 
     // --- Helpers & Reference Oracles ---

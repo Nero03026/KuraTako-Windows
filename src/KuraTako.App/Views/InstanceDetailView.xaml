@@ -4,18 +4,9 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:vm="using:KuraTako.App.ViewModels">
   <Grid Padding="28,20,28,20" RowSpacing="16">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="*" />
-    </Grid.RowDefinitions>
-
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <Grid ColumnSpacing="16">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="Auto" />
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
-      </Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <Border Width="6" CornerRadius="3" Background="{x:Bind ViewModel.AccentBrush}" />
       <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
         <TextBlock Text="{x:Bind ViewModel.Name, Mode=OneWay}" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
@@ -29,156 +20,109 @@
       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <ProgressRing IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Visibility="{x:Bind ViewModel.BusyVisibility, Mode=OneWay}" Width="20" Height="20" />
         <Button Style="{StaticResource AccentButtonStyle}" Click="OnStart" AutomationProperties.Name="啟動" Visibility="{x:Bind ViewModel.StartVisibility, Mode=OneWay}">
-          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE768;" FontSize="14" /><TextBlock Text="啟動" /></StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE768;" FontSize="14"/><TextBlock Text="啟動"/></StackPanel>
         </Button>
         <Button Click="OnStop" AutomationProperties.Name="停止" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}" Visibility="{x:Bind ViewModel.StopVisibility, Mode=OneWay}">
-          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE71A;" FontSize="14" /><TextBlock Text="停止" /></StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE71A;" FontSize="14"/><TextBlock Text="停止"/></StackPanel>
         </Button>
-        <Button Style="{StaticResource IconButtonStyle}" Click="OnRestart" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}" ToolTipService.ToolTip="重新啟動" AutomationProperties.Name="重新啟動">
-          <FontIcon Glyph="&#xE72C;" FontSize="14" />
-        </Button>
+        <Button Style="{StaticResource IconButtonStyle}" Click="OnRestart" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}" ToolTipService.ToolTip="重新啟動" AutomationProperties.Name="重新啟動"><FontIcon Glyph="&#xE72C;" FontSize="14"/></Button>
         <Button Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="更多動作" AutomationProperties.Name="更多動作">
           <FontIcon Glyph="&#xE712;" FontSize="14" />
           <Button.Flyout>
             <MenuFlyout Placement="BottomEdgeAlignedRight">
-              <MenuFlyoutItem Text="開啟實例資料夾" Click="OnOpenFolder"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE838;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
-              <MenuFlyoutItem Text="編輯設定檔" Click="OnEditConfig"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
-              <MenuFlyoutItem Text="開啟日誌檔" Click="OnOpenLogFile"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE9F9;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem Text="開啟實例資料夾" Click="OnOpenFolder"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE838;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem Text="編輯設定檔" Click="OnEditConfig"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem Text="開啟日誌檔" Click="OnOpenLogFile"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE9F9;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
               <MenuFlyoutSeparator />
-              <MenuFlyoutItem Text="刪除實例…" Click="OnDelete"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem Text="刪除實例…" Click="OnDelete"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
             </MenuFlyout>
           </Button.Flyout>
         </Button>
       </StackPanel>
     </Grid>
-
-    <InfoBar Grid.Row="1" Severity="Error" IsClosable="False" Title="無法啟動"
-             IsOpen="{x:Bind ViewModel.HasError, Mode=OneWay}" Message="{x:Bind ViewModel.LastError, Mode=OneWay}" />
-
+    <InfoBar Grid.Row="1" Severity="Error" IsClosable="False" Title="無法啟動" IsOpen="{x:Bind ViewModel.HasError, Mode=OneWay}" Message="{x:Bind ViewModel.LastError, Mode=OneWay}" />
     <Grid Grid.Row="2" RowSpacing="12">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="*" />
-      </Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
       <SelectorBar x:Name="Tabs" SelectionChanged="OnTabChanged">
         <SelectorBarItem x:Name="OverviewTab" Text="總覽與連線資訊" IsSelected="True" />
         <SelectorBarItem x:Name="LogsTab" Text="即時日誌" />
       </SelectorBar>
-
       <ScrollViewer x:Name="OverviewPanel" Grid.Row="1">
         <StackPanel Spacing="12" Padding="0,0,0,12">
           <Grid ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*" />
-              <ColumnDefinition Width="*" />
-              <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <Border Style="{StaticResource CardStyle}">
-              <StackPanel Spacing="4"><TextBlock Text="PID" Style="{StaticResource LabelStyle}" /><TextBlock Text="{x:Bind ViewModel.PidText, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
-            </Border>
-            <Border Grid.Column="1" Style="{StaticResource CardStyle}">
-              <StackPanel Spacing="4"><TextBlock Text="記憶體" Style="{StaticResource LabelStyle}" /><TextBlock Text="{x:Bind ViewModel.MemoryText, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
-            </Border>
-            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
-              <StackPanel Spacing="4"><TextBlock Text="已運行" Style="{StaticResource LabelStyle}" /><TextBlock Text="{x:Bind ViewModel.UptimeText, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" /></StackPanel>
-            </Border>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="4"><TextBlock Text="PID" Style="{StaticResource LabelStyle}"/><TextBlock Text="{x:Bind ViewModel.PidText, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}"/></StackPanel></Border>
+            <Border Grid.Column="1" Style="{StaticResource CardStyle}"><StackPanel Spacing="4"><TextBlock Text="記憶體" Style="{StaticResource LabelStyle}"/><TextBlock Text="{x:Bind ViewModel.MemoryText, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}"/></StackPanel></Border>
+            <Border Grid.Column="2" Style="{StaticResource CardStyle}"><StackPanel Spacing="4"><TextBlock Text="已運行" Style="{StaticResource LabelStyle}"/><TextBlock Text="{x:Bind ViewModel.UptimeText, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}"/></StackPanel></Border>
           </Grid>
-
           <Border Style="{StaticResource CardStyle}">
             <StackPanel Spacing="12">
               <TextBlock Text="連線資訊" Style="{StaticResource BodyStrongTextBlockStyle}" />
               <StackPanel Spacing="4">
                 <TextBlock Text="連線網址" Style="{StaticResource LabelStyle}" />
                 <Grid ColumnSpacing="8">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <Border Style="{StaticResource ValueBoxStyle}"><TextBlock Style="{StaticResource ValueTextStyle}" Text="{x:Bind ViewModel.ConnectionUrl, Mode=OneWay}" AutomationProperties.Name="連線網址" /></Border>
-                  <Button Style="{StaticResource IconButtonStyle}" Grid.Column="1" VerticalAlignment="Top" Click="OnCopyUrl" ToolTipService.ToolTip="複製連線網址" AutomationProperties.Name="複製連線網址"><FontIcon Glyph="&#xE8C8;" FontSize="14" /></Button>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <Border Style="{StaticResource ValueBoxStyle}"><TextBlock Style="{StaticResource ValueTextStyle}" Text="{x:Bind ViewModel.ConnectionUrl, Mode=OneWay}" AutomationProperties.Name="連線網址"/></Border>
+                  <Button Style="{StaticResource IconButtonStyle}" Grid.Column="1" VerticalAlignment="Top" Click="OnCopyUrl" ToolTipService.ToolTip="複製連線網址" AutomationProperties.Name="複製連線網址"><FontIcon Glyph="&#xE8C8;" FontSize="14"/></Button>
                 </Grid>
               </StackPanel>
               <StackPanel x:Name="CliSection" Spacing="4">
                 <TextBlock Text="命令列用戶端（PowerShell）" Style="{StaticResource LabelStyle}" />
                 <Grid ColumnSpacing="8">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <Border Style="{StaticResource ValueBoxStyle}"><TextBlock Style="{StaticResource ValueTextStyle}" Text="{x:Bind ViewModel.CliCommand, Mode=OneWay}" AutomationProperties.Name="命令列指令" /></Border>
-                  <Button Style="{StaticResource IconButtonStyle}" Grid.Column="1" VerticalAlignment="Top" Click="OnCopyCli" ToolTipService.ToolTip="複製指令" AutomationProperties.Name="複製指令"><FontIcon Glyph="&#xE8C8;" FontSize="14" /></Button>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <Border Style="{StaticResource ValueBoxStyle}"><TextBlock Style="{StaticResource ValueTextStyle}" Text="{x:Bind ViewModel.CliCommand, Mode=OneWay}" AutomationProperties.Name="命令列指令"/></Border>
+                  <Button Style="{StaticResource IconButtonStyle}" Grid.Column="1" VerticalAlignment="Top" Click="OnCopyCli" ToolTipService.ToolTip="複製指令" AutomationProperties.Name="複製指令"><FontIcon Glyph="&#xE8C8;" FontSize="14"/></Button>
                   <Button Grid.Column="2" VerticalAlignment="Top" Click="OnOpenCli" AutomationProperties.Name="開啟 CLI" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
-                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE756;" FontSize="14" /><TextBlock Text="開啟 CLI" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE756;" FontSize="14"/><TextBlock Text="開啟 CLI"/></StackPanel>
                   </Button>
                 </Grid>
               </StackPanel>
               <InfoBar x:Name="CliMissingInfo" Severity="Informational" IsClosable="False" IsOpen="False" />
+              <StackPanel x:Name="ClientSection" Spacing="4">
+                <TextBlock Text="資料庫工具" Style="{StaticResource LabelStyle}" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                  <SplitButton x:Name="OpenClientButton" Click="OnOpenClient" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
+                    <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8A7;" FontSize="14"/><TextBlock x:Name="OpenClientText"/></StackPanel>
+                  </SplitButton>
+                  <TextBlock x:Name="ClientHint" VerticalAlignment="Center" Style="{StaticResource HintStyle}" />
+                </StackPanel>
+              </StackPanel>
               <StackPanel Orientation="Horizontal" Spacing="12">
                 <Button Click="OnTestConnection" AutomationProperties.Name="測試連線" IsEnabled="{x:Bind ViewModel.CanStop, Mode=OneWay}">
-                  <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8CE;" FontSize="14" /><TextBlock Text="測試連線" /></StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8CE;" FontSize="14"/><TextBlock Text="測試連線"/></StackPanel>
                 </Button>
                 <ProgressRing IsActive="{x:Bind ViewModel.IsTestingConnection, Mode=OneWay}" Width="16" Height="16" />
                 <TextBlock Text="{x:Bind ViewModel.ConnectionTestText, Mode=OneWay}" VerticalAlignment="Center" TextWrapping="Wrap" />
               </StackPanel>
             </StackPanel>
           </Border>
-
           <Border Style="{StaticResource CardStyle}">
             <StackPanel Spacing="8">
               <TextBlock Text="選項" Style="{StaticResource BodyStrongTextBlockStyle}" />
               <ToggleSwitch x:Name="AutoStartSwitch" Header="開啟 KuraTako 時自動啟動此實例" Toggled="OnAutoStartToggled" />
               <ToggleSwitch x:Name="LockConfigSwitch" Header="鎖定自訂設定檔（啟動時不重新產生，保留手動修改）" Toggled="OnLockConfigToggled" />
               <Grid ColumnSpacing="16" RowSpacing="6" Margin="0,8,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                  <RowDefinition Height="Auto" />
-                  <RowDefinition Height="Auto" />
-                  <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <TextBlock Text="伺服器" Style="{StaticResource LabelStyle}" />
-                <TextBlock x:Name="ServerPathText" Grid.Column="1" Style="{StaticResource PathStyle}" />
-                <TextBlock Grid.Row="1" Text="資料目錄" Style="{StaticResource LabelStyle}" />
-                <TextBlock x:Name="DataPathText" Grid.Row="1" Grid.Column="1" Style="{StaticResource PathStyle}" />
-                <TextBlock Grid.Row="2" Text="設定檔" Style="{StaticResource LabelStyle}" />
-                <TextBlock x:Name="ConfigPathText" Grid.Row="2" Grid.Column="1" Style="{StaticResource PathStyle}" />
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <TextBlock Text="伺服器" Style="{StaticResource LabelStyle}"/><TextBlock x:Name="ServerPathText" Grid.Column="1" Style="{StaticResource PathStyle}"/>
+                <TextBlock Grid.Row="1" Text="資料目錄" Style="{StaticResource LabelStyle}"/><TextBlock x:Name="DataPathText" Grid.Row="1" Grid.Column="1" Style="{StaticResource PathStyle}"/>
+                <TextBlock Grid.Row="2" Text="設定檔" Style="{StaticResource LabelStyle}"/><TextBlock x:Name="ConfigPathText" Grid.Row="2" Grid.Column="1" Style="{StaticResource PathStyle}"/>
               </Grid>
             </StackPanel>
           </Border>
         </StackPanel>
       </ScrollViewer>
-
       <Grid x:Name="LogsPanel" Grid.Row="1" RowSpacing="8" Visibility="Collapsed">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <Grid ColumnSpacing="8">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBox x:Name="FilterBox" PlaceholderText="篩選關鍵字（例如 error）" TextChanged="OnFilterChanged" />
           <CheckBox x:Name="FollowCheck" Grid.Column="1" Content="自動捲動" IsChecked="True" MinWidth="0" />
           <Button Grid.Column="2" Content="清空日誌" Click="OnClearLogs" />
         </Grid>
         <Border Grid.Row="1" Style="{StaticResource CardStyle}" Padding="4">
-          <ListView x:Name="LogList" SelectionMode="None" IsItemClickEnabled="False">
-            <ListView.ItemContainerStyle>
-              <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                <Setter Property="MinHeight" Value="0" />
-                <Setter Property="Padding" Value="8,1" />
-              </Style>
-            </ListView.ItemContainerStyle>
-            <ListView.ItemTemplate>
-              <DataTemplate x:DataType="vm:LogLine">
-                <TextBlock Text="{x:Bind Text}" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-              </DataTemplate>
-            </ListView.ItemTemplate>
+          <ListView x:Name="LogList" SelectionMode="None" IsItemClickEnabled="False" ItemContainerStyle="{StaticResource LogItemStyle}">
+            <ListView.ItemTemplate><DataTemplate x:DataType="vm:LogLine"><TextBlock Text="{x:Bind Text}" FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True"/></DataTemplate></ListView.ItemTemplate>
           </ListView>
         </Border>
       </Grid>

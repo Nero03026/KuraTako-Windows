@@ -172,6 +172,43 @@ public class RuntimeDefaultsTests
     }
 
     [Fact]
+    public void CleansUpWhatARemovedScoopLeftBehind()
+    {
+        var (defaults, env, junctions, paths) = Setup();
+        var scoop = TestData.TempDirectory();
+        var phpCurrent = Path.Combine(scoop, "apps", "php83", "current");
+        TestData.Touch(phpCurrent, "php.exe");
+        var node = TestData.TempDirectory();
+        defaults.SetDefault(Php(phpCurrent, "8.3.38"));
+        defaults.SetDefault(Node(node, "22.24.0"));
+        Assert.Equal([RuntimeType.Php], defaults.LinkedInto(scoop));
+        Assert.Empty(defaults.LinkedInto(Path.Combine(scoop, "apps", "nodejs22")));
+
+        // Scoop's entries go, as written or through a variable; the rest keep their order and form.
+        env.Variables["SCOOP_HOME"] = scoop;
+        var ours = env.User["Path"];
+        env.User["Path"] = $"{Path.Combine(scoop, "shims")};{ours};%SCOOP_HOME%\\apps\\nodejs22\\current\\bin;%USERPROFILE%\\bin;\"{Path.Combine(scoop, "apps", "git", "current", "cmd")}\"";
+        env.User["PHP_INI_SCAN_DIR"] = $"{Path.Combine(scoop, "apps", "php83", "current", "cli")};{Path.Combine(scoop, "apps", "php83", "current", "cli", "conf.d")}";
+        var broadcasts = env.Broadcasts;
+        Assert.True(defaults.RemoveVariablesInside(scoop));
+        Assert.Equal($"{ours};%USERPROFILE%\\bin", env.User["Path"]);
+        Assert.False(env.User.ContainsKey("PHP_INI_SCAN_DIR"));
+        Assert.Equal(broadcasts + 1, env.Broadcasts);
+        Assert.False(defaults.RemoveVariablesInside(scoop));
+
+        // KuraTako's own PHP_INI_SCAN_DIR (outside Scoop) stays.
+        env.User["PHP_INI_SCAN_DIR"] = defaults.IniScanDirectory;
+        Assert.False(defaults.RemoveVariablesInside(scoop));
+        Assert.Equal(defaults.IniScanDirectory, env.User["PHP_INI_SCAN_DIR"]);
+
+        Assert.Null(RuntimeDefaults.WithoutEntriesInside(Path.Combine(scoop, "shims"), scoop, env.Expand));
+        var untouched = @"C:\tools;;C:\other;";
+        Assert.Same(untouched, RuntimeDefaults.WithoutEntriesInside(untouched, scoop, env.Expand));
+        _ = junctions;
+        _ = paths;
+    }
+
+    [Fact]
     public void NoticesADefaultWhoseFolderIsGone()
     {
         var (defaults, _, junctions, paths) = Setup();

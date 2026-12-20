@@ -7,15 +7,14 @@
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-19
+## [1.0.0] - 2026-12-20
 
 ### 新增
 - 通知區域（工作列右下角）圖示：按一下開啟視窗；右鍵選單可看執行中數量、啟動／停止／重新啟動各實例、複製連線網址、全部啟動／全部停止，並可開啟版本中心與設定。選單跟隨系統深淺色
 - 關閉視窗時縮到通知區域，資料庫繼續執行（可在設定關閉）；第一次會以通知說明。視窗隱藏時，資料庫異常結束、錯誤與 Scoop 作業完成都會以通知告知
 - 「關店」：左側與圖示選單都有，一律先停止所有資料庫再結束 KuraTako
-- 版本中心可移除已安裝的版本：Scoop 套件以 `scoop uninstall` 移除，KuraTako 下載的版本刪除資料夾，自訂資料夾只從清單移除；仍有實例使用時會列出這些實例，不能移除。「以 Scoop 安裝」清單中標示「已安裝」的套件也有移除按鈕
+- 版本中心可移除已安裝的版本：Scoop 套件以 `scoop uninstall` 移除，KuraTako 下載的版本刪除資料夾，自訂資料夾只從清單移除；仍有實例使用時會列出這些實例，不能移除；還有程式從那個版本執行時，確認對話框會列出這些程式，結束後再移除。「以 Scoop 安裝」清單中標示「已安裝」的套件也有移除按鈕
 - Scoop 上次沒有裝完的套件，在版本中心標示「上次安裝未完成」，可以「重新安裝」，或直接移除留下的檔案
-- 解除安裝 KuraTako 後詢問是否一併移除 Scoop（預設「否」，會列出以 Scoop 安裝的程式）；有程式仍在執行時自動開啟工作管理員，等結束後再移除
 - 再次開啟 KuraTako 時改為顯示已在執行的視窗，不會開出第二個
 - 版本中心新增「PHP 與 Node.js」分頁：列出 Scoop、自訂資料夾中的 PHP 與 Node.js 版本（PHP 標示 TS／NTS），可用 Scoop 一鍵安裝常用版本或移除。安裝前會先說明 Scoop 對使用者環境變數的變更
 - 「開啟終端機」：開啟使用指定 PHP 或 Node.js 版本的 PowerShell，也可選擇起始資料夾。只影響那個終端機，不變更 PATH 等環境變數；PHP 會讀那個版本自己的設定檔
@@ -25,6 +24,17 @@
 - 版本中心顯示新開的終端機實際會用到哪個版本；系統 PATH 中的版本（例如 Node.js 官方安裝程式、Laragon 的「加入 PATH」）優先時，列出要自行移除的項目
 - KuraTako 以外的 Scoop 作業改動 PATH 或 `PHP_INI_SCAN_DIR` 時，版本中心會提示並可一鍵「恢復」；由 KuraTako 執行的 Scoop 作業完成後自動恢復
 - PHP 擴充：在版本中心勾選要啟用的 PHP 附帶擴充（`pdo_mysql`、`pgsql`、`mbstring` 等），寫在 KuraTako 自己的設定檔，不修改 php.ini。已在 php.ini 啟用的會略過，避免重複載入的警告
+- 從官方網站下載 PHP 與 Node.js：版本中心的「從官方網站下載…」列出 windows.php.net 與 nodejs.org 的版本（PHP 可選 TS／NTS；Node.js 標示 LTS，可輸入版本篩選），確認與官方公布的 SHA-256 相符後放在 KuraTako 的資料夾。不需要 Scoop，也不變更環境變數；PHP 會一併啟用連線資料庫與 Composer 需要的擴充，並以 `php.ini-development` 建立 `php.ini`
+- 以 HeidiSQL 或 DBeaver 開啟資料庫：MySQL、MariaDB、PostgreSQL 實例頁面的「以 HeidiSQL 開啟」會帶入主機、Port、帳號與密碼直接連線，選單可改用 DBeaver；自動找出已安裝的工具（含 Scoop 與 Laragon 內附的 HeidiSQL），找不到時可指定位置。按鈕預設上次使用的工具
+- 版本中心的預設 PHP 與 Node.js 版本前面加上小皇冠 👑
+- 版本中心提示缺少 Composer 與 Laravel 所需擴充（`openssl`、`mbstring`、`curl`、`fileinfo`、PDO 驅動）的 PHP 版本，可一鍵「啟用建議的擴充」；以 KuraTako 經 Scoop 安裝的 PHP 也會自動啟用
+- 在版本中心移除 Scoop：「已安裝 Scoop」提示列的「移除 Scoop…」會移除 Scoop 與它安裝的所有套件（可勾選一併刪除 persist 資料），先結束從 Scoop 執行的程式、取消指向 Scoop 的預設版本，完成後清掉 Scoop 留在 PATH 的項目
+- 在版本中心結束執行中的 PHP 與 Node.js：PHP 與 Node.js 卡片列出執行中的程式（例如 `php artisan serve`、`npm run dev`）與它們的 PID、Port，可個別或全部結束，不必開啟工作管理員
+- 解除安裝時可勾選一併刪除 KuraTako 的資料目錄（資料庫實例、設定、日誌與下載的版本）、KuraTako 設定的環境變數，以及 Scoop（可再勾選刪除 persist 資料）。全部預設不勾。仍有程式從這些資料夾執行時（包括經由 KuraTako 預設版本執行的 `node.exe`／`php.exe`，例如 `php artisan serve`、`npm run dev`），會列出它們的 PID 與佔用的 Port，確認後自動結束再刪除；移除 Scoop 時先解除 Scoop 設為唯讀的連結，persist 資料照常保留，完成後清掉 Scoop 留在 PATH 的項目
+
+### 變更
+- 「開啟 CLI」與「開啟終端機」改由 Windows 的預設終端機應用程式開啟 Windows PowerShell，設定頁不再選擇終端機
+- 下載的作業卡片顯示解壓縮進度與經過時間，看得出防毒軟體掃描新檔案時仍在進行
 
 ### 修正
 - Redis 被外部結束或當掉時，KuraTako 要一分多鐘才顯示「異常結束」：現在幾秒內就會發現
@@ -32,6 +42,9 @@
 - 版本中心的安裝過程不再在最後出現一大段 `#< CLIXML` XML：Scoop 的進度訊息與錯誤會逐行即時顯示為一般文字
 - 第一次以 Scoop 安裝 MariaDB 等套件時，常因防毒軟體還在掃描剛解壓縮的檔案而失敗（`Can't shim …`）：現在會自動等 10 秒重試，最多 2 次，Scoop 會先清除失敗的安裝；仍失敗時，摘要會顯示這一行並說明原因
 - 在 Scoop 外完成或修復的安裝（以及 `scoop update` 換版），重新掃描時都會反映出來，不再沿用舊的掃描結果
+- Scoop 作業完成時若正好在重新掃描，剛安裝的版本不會出現在版本中心：現在掃描結束後會再掃描一次
+- 「開啟 CLI」與「開啟終端機」在 Windows Terminal 的預設設定檔設為「以系統管理員身分執行」時什麼都沒開啟
+- 下載或安裝完成後，防毒軟體還在掃描新檔案時版本清單沒有更新，要重新啟動 KuraTako 才看得到：現在會自動再掃描幾次
 
 ## [0.1.0] - 2026-12-18
 
@@ -71,6 +84,6 @@
 - 協定與資料安全邊界：修正 BSON 解析整數溢位、巢狀越界讀取、日期超出範圍、字串缺少 NUL 結尾與無上限遞迴堆疊溢位，以及 OP_MSG 檔頭長度校驗；修正 RESP Bulk 字串長度溢位與結尾 CRLF 檢查
 - 行程與檔案安全邊界：修正 `StartAsync` 取消時洩漏子行程與併發啟動競態、修正 `InstanceRepository.LoadInstances` 因非標準 GUID 資料夾別名重複載入實例、修正 `AnsiText.Strip` 依 ECMA-48 處理非英文字母終止碼、修正 `ScoopCli.SummarizeFailure` 受 PowerShell CLIXML 干擾、修正 MySQL／MariaDB 設定檔路徑雙引號跳脫與 Unicode 換行／控制字元過濾、修正 `BinaryScanner.ScanAsync` 路徑未正規化導致重複項目
 
-[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...v0.2.0
+[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/Nero03026/KuraTako-Windows/releases/tag/v0.1.0
