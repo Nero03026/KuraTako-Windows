@@ -5,57 +5,39 @@
   <ScrollViewer>
     <StackPanel Padding="28,20,28,28" Spacing="12" MaxWidth="820" HorizontalAlignment="Left">
       <TextBlock Text="設定" Style="{StaticResource TitleTextBlockStyle}" Margin="0,0,0,8" />
-
-      <Border Style="{StaticResource CardStyle}">
-        <StackPanel Spacing="8">
-          <TextBlock Text="通知區域" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <ToggleSwitch x:Name="CloseToTraySwitch" Header="關閉視窗時縮到通知區域，資料庫繼續執行" />
-          <TextBlock Text="按一下工作列右下角的 KuraTako 圖示即可再開啟視窗；右鍵選單可啟動、停止各個實例，或選「關店」停止所有資料庫並結束。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource CardStyle}">
-        <StackPanel Spacing="8">
-          <TextBlock Text="結束 KuraTako 時" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <RadioButtons x:Name="QuitBehaviorRadios">
-            <x:String>停止所有資料庫</x:String>
-            <x:String>保持資料庫在背景執行（下次開啟時自動接管）</x:String>
-          </RadioButtons>
-          <TextBlock Text="「關店」一律會先停止所有資料庫再結束。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource CardStyle}">
-        <StackPanel Spacing="8">
-          <TextBlock Text="開啟 CLI 與終端機" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <TextBlock Text="以 Windows 的預設終端機應用程式開啟 Windows PowerShell（Windows 11 預設為 Windows Terminal），不需要系統管理員權限。可在 Windows Terminal 的「設定 &gt; 啟動 &gt; 預設終端機應用程式」變更。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource CardStyle}">
-        <StackPanel Spacing="8">
-          <TextBlock Text="執行檔來源" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <ToggleSwitch x:Name="ScoopSwitch" Header="自動掃描 Scoop 安裝的資料庫" />
-          <ToggleSwitch x:Name="ScoopPromptSwitch" Header="啟動時若尚未安裝 Scoop，詢問是否安裝" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource CardStyle}">
-        <StackPanel Spacing="8">
-          <TextBlock Text="資料目錄" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap" Opacity="0.85" />
-          <TextBlock Text="所有實例的資料、設定與日誌都在這裡，不會寫入系統目錄或登錄檔，也不需要系統管理員權限。" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.7" TextWrapping="Wrap" />
-          <Button Content="在檔案總管中開啟" Click="OnOpenDataDir" />
-        </StackPanel>
-      </Border>
-
-      <Border Style="{StaticResource CardStyle}">
-        <StackPanel Spacing="4">
-          <TextBlock Text="關於" Style="{StaticResource BodyStrongTextBlockStyle}" />
-          <TextBlock x:Name="VersionText" />
-          <HyperlinkButton Content="GitHub 專案頁面" NavigateUri="https://github.com/Nero03026/KuraTako" Padding="0" />
-        </StackPanel>
-      </Border>
+      <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="8">
+        <TextBlock Text="通知區域" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <ToggleSwitch x:Name="CloseToTraySwitch" Header="關閉視窗時縮到通知區域，資料庫繼續執行" />
+        <TextBlock Text="按一下工作列右下角的 KuraTako 圖示即可再開啟視窗；右鍵選單可啟動、停止各個實例，或選「關店」停止所有資料庫並結束。" Style="{StaticResource HintStyle}" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="8">
+        <TextBlock Text="結束 KuraTako 時" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <RadioButtons x:Name="QuitBehaviorRadios">
+          <x:String>停止所有資料庫</x:String>
+          <x:String>保持資料庫在背景執行（下次開啟時自動接管）</x:String>
+        </RadioButtons>
+        <TextBlock Text="「關店」一律會先停止所有資料庫再結束。" Style="{StaticResource HintStyle}" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="8">
+        <TextBlock Text="開啟 CLI 與終端機" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <TextBlock Text="以 Windows 的預設終端機應用程式開啟 Windows PowerShell（Windows 11 預設為 Windows Terminal），不需要系統管理員權限。可在 Windows Terminal 的「設定 &gt; 啟動 &gt; 預設終端機應用程式」變更。" Style="{StaticResource HintStyle}" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="8">
+        <TextBlock Text="執行檔來源" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <ToggleSwitch x:Name="ScoopSwitch" Header="自動掃描 Scoop 安裝的資料庫" />
+        <ToggleSwitch x:Name="ScoopPromptSwitch" Header="啟動時若尚未安裝 Scoop，詢問是否安裝" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="8">
+        <TextBlock Text="資料目錄" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <TextBlock x:Name="DataDirText" IsTextSelectionEnabled="True" TextWrapping="Wrap" Opacity="0.85" />
+        <TextBlock Text="所有實例的資料、設定與日誌都在這裡，不會寫入系統目錄或登錄檔，也不需要系統管理員權限。" Style="{StaticResource HintStyle}" />
+        <Button Content="在檔案總管中開啟" Click="OnOpenDataDir" />
+      </StackPanel></Border>
+      <Border Style="{StaticResource CardStyle}"><StackPanel Spacing="4">
+        <TextBlock Text="關於" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <TextBlock x:Name="VersionText" />
+        <HyperlinkButton Content="GitHub 專案頁面" NavigateUri="https://github.com/Nero03026/KuraTako" Padding="0" />
+      </StackPanel></Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

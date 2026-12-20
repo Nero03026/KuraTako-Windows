@@ -27,6 +27,8 @@
 - 解除安裝時移除 Scoop 會在 `Codecs` 等資料夾「拒絕存取」而只移除一半：現在先解除 Scoop 設為唯讀的連結再移除，persist 資料照常保留；移除後一併清掉 Scoop 留在 PATH 的項目
 - 在版本中心移除 PHP、Node.js 或資料庫版本時，若還有程式從那個版本執行，Scoop 會以「it may be in use」中止而只移除一半：現在確認對話框會列出這些程式，結束後再移除
 - 解除安裝時移除 Scoop 或刪除資料目錄，若有經由 KuraTako 預設版本執行的 `node.exe`／`php.exe`（例如 `php artisan serve`、`npm run dev`）仍在執行，原本偵測不到而在「拒絕存取」中止：現在會列出這些程式的 PID 與佔用的 Port，確認後自動結束再刪除
+- 使用者 PATH 中以雙引號包住的 KuraTako 預設版本路徑，版本中心認不出是 KuraTako 設定的預設版本
+- Node.js 的 `npmrc` 中 `prefix` 以單引號包住或行尾加上 `;` 註解時，以該版本「開啟終端機」不會把 npm 全域套件的資料夾加入 PATH；有多行 `prefix` 時改與 npm 一樣採用最後一行
 
 ## [0.2.0] - 2026-12-19
 
