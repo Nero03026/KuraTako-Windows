@@ -23,6 +23,8 @@ public sealed record RuntimeDefaultStatus
     public bool IsManaged { get; init; }
     public string? Target { get; init; }
     public bool TargetMissing { get; init; }
+    /// <summary>Node.js only: the shims that pick the version each project asks for are on the PATH.</summary>
+    public bool SwitchesByProject { get; init; }
     public PathCommand? Effective { get; init; }
     public IReadOnlyList<PathCommand> Ahead { get; init; } = [];
     public string? ChangedIniScanDirectory { get; init; }
@@ -38,12 +40,24 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     private static readonly string[] DefaultExts = [".com", ".exe", ".bat", ".cmd"];
 
     public string LinkDirectory(RuntimeType r) => paths.RuntimeLink(r);
-    public IReadOnlyList<string> PathEntries(RuntimeType r) => LinkDirectory(r) is var l && r == RuntimeType.Node ? [l, Path.Combine(l, "bin")] : [l];
+    public IReadOnlyList<string> PathEntries(RuntimeType r) => r == RuntimeType.Node && SwitchesByProject() ? [paths.NodeShimDirectory, .. BaseEntries(r)] : BaseEntries(r);
+    private string[] BaseEntries(RuntimeType r) => LinkDirectory(r) is var l && r == RuntimeType.Node ? [l, Path.Combine(l, "bin")] : [l];
+    private bool SwitchesByProject() => Normalize(paths.NodeShimDirectory) is var shims && SplitPath(environment.GetUser(PathVariable)).Any(e => string.Equals(NormalizeEntry(e, environment.Expand), shims, StringComparison.OrdinalIgnoreCase));
     public string IniScanDirectory => RuntimeTerminal.CliScanDir(LinkDirectory(RuntimeType.Php));
     public static string LinkTarget(InstalledRuntime r) => r is { Source: BinarySource.Scoop, PackageName: { } pkg } && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(r.RootDirectory)) is { } app && Path.GetFileName(app).Equals(pkg, StringComparison.OrdinalIgnoreCase) ? Path.Combine(app, "current") : r.RootDirectory;
     public static InstalledRuntime? Find(IEnumerable<InstalledRuntime> rts, string? prog) => prog is null ? null : rts.FirstOrDefault(r => SamePath(r.ExecutablePath, prog) || SamePath(Path.Combine(LinkTarget(r), r.Runtime.Metadata().Executable), prog));
     public static bool IsWithin(RuntimeDefaultStatus? s, string dir) => s is { IsManaged: true, Target: { } t } && PathSafety.IsWithin(t, dir);
     public void SetDefault(InstalledRuntime r) { var link = LinkDirectory(r.Runtime); Directory.CreateDirectory(Path.GetDirectoryName(link)!); junctions.Delete(link); junctions.Create(link, LinkTarget(r)); Apply(r.Runtime); }
+    /// <summary>Puts the shims ahead of the default Node.js version, or takes them away. <see cref="NodeShims.Install"/> comes first.</summary>
+    public void SetProjectSwitching(bool enabled)
+    {
+        if (enabled && !Status(RuntimeType.Node).IsManaged) throw new InvalidOperationException("請先把一個 Node.js 版本設為預設。");
+        var path = environment.GetUser(PathVariable);
+        var updated = enabled ? WithEntriesFirst(path, [paths.NodeShimDirectory, .. BaseEntries(RuntimeType.Node)], environment.Expand, PathEntries(RuntimeType.Php)) : WithoutEntries(path, [paths.NodeShimDirectory], environment.Expand);
+        if (updated != path) { environment.SetUser(PathVariable, updated); environment.Broadcast(); }
+        if (!enabled) NodeShims.Remove(paths);
+    }
+
     public bool Repair(RuntimeType r) => Status(r).IsManaged && Apply(r);
     public IReadOnlyList<RuntimeType> LinkedInto(string dir) => Enum.GetValues<RuntimeType>().Where(r => junctions.Target(LinkDirectory(r)) is { } t && PathSafety.IsWithin(t, dir)).ToList();
     public static string? WithoutEntriesInside(string? path, string dir, Func<string, string> expand) => FilterEntries(path, e => PathSafety.IsWithin(expand(e).Trim().Trim('"'), dir));
@@ -58,7 +72,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         var ours = cmds.FindIndex(c => string.Equals(Normalize(c.Directory), normLink, StringComparison.OrdinalIgnoreCase));
         string? changedIni = null, phprc = null;
         if (rt == RuntimeType.Php) { if (managed && environment.GetUser(IniScanVariable) is var ini && !IsOurIni(ini)) changedIni = ini ?? string.Empty; phprc = environment.GetUser(PhprcVariable) ?? environment.GetMachine(PhprcVariable); }
-        return new() { Runtime = rt, IsManaged = managed, Target = target, TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
+        return new() { Runtime = rt, IsManaged = managed, Target = target, SwitchesByProject = rt == RuntimeType.Node && managed && SwitchesByProject(), TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
     }
 
     public void Clear(RuntimeType rt)
@@ -69,6 +83,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         if (rt == RuntimeType.Php && IsOurIni(environment.GetUser(IniScanVariable))) { environment.SetUser(IniScanVariable, ScoopIniScanDir(Status(rt).Effective)); changed = true; }
         if (changed) environment.Broadcast();
         junctions.Delete(LinkDirectory(rt));
+        if (rt == RuntimeType.Node) NodeShims.Remove(paths);
     }
 
     public bool RemoveVariablesInside(string dir)
@@ -122,7 +137,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     {
         var exts = SplitPath(environment.GetMachine("PATHEXT")).Select(e => e.Trim().ToLowerInvariant()).Where(e => e.StartsWith('.')).ToArray();
         if (exts.Length == 0) exts = DefaultExts;
-        List<PathCommand> found = []; HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        List<PathCommand> found = []; HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase) { Normalize(paths.NodeShimDirectory) }; // the shims stand for the default version right behind them
         foreach (var (scope, val) in (ReadOnlySpan<(PathScope, string?)>)[(PathScope.Machine, environment.GetMachine(PathVariable)), (PathScope.User, environment.GetUser(PathVariable))])
             foreach (var entry in SplitPath(val))
             {

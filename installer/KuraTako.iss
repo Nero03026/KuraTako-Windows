@@ -143,7 +143,7 @@ function UserScoopRoot(): String; begin Result := Trim(GetEnv('SCOOP')); if Resu
 function ScoopScriptPath(const Root: String): String; begin Result := AddBackslash(Root) + 'apps\scoop\current\bin\scoop.ps1'; end;
 function KuraTakoDataDir(): String; begin Result := ExpandConstant('{localappdata}\KuraTako'); end;
 function RuntimeLink(const Rt: String): String; begin Result := KuraTakoDataDir() + '\runtimes\' + Rt + '\current'; end;
-function KuraTakoPathEntries(): TArrayOfString; begin Result := [RuntimeLink('php'), RuntimeLink('node'), RuntimeLink('node') + '\bin']; end;
+function KuraTakoPathEntries(): TArrayOfString; begin Result := [RuntimeLink('php'), KuraTakoDataDir() + '\runtimes\node\shims', RuntimeLink('node'), RuntimeLink('node') + '\bin']; end;
 function KuraTakoIniScanDir(): String; begin Result := RuntimeLink('php') + '\cli;' + RuntimeLink('php') + '\cli\conf.d'; end;
 function NormPath(const E: String): String; begin Result := Trim(RemoveQuotes(Trim(E))); StringChangeEx(Result, '/', '\', True); Result := RemoveBackslashUnlessRoot(Result); end;
 function StartsFolder(const P, F: String): Boolean; var Pre: String; begin Pre := AddBackslash(F); Result := (CompareText(P, F) = 0) or (CompareText(Copy(P, 1, Length(Pre)), Pre) = 0); end;

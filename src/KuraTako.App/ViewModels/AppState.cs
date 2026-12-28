@@ -247,7 +247,7 @@ public sealed class AppState : ObservableObject
     public async Task RefreshRuntimeProgramsAsync()
     {
         if (_listingPrograms) return; _listingPrograms = true;
-        try { List<string> dirs = [.. Runtimes.Select(r => r.RootDirectory), .. ScoopRoots, ScoopInstallRoot, Paths.BaseDirectory]; var progs = await Task.Run(() => { var inside = RunningPrograms.Inside([.. dirs, .. dirs.Select(Programs.RealPath)]); return ListPrograms(p => RunningPrograms.RuntimeOf(p) is not null && inside(p)); }); if (!RunningPrograms.SameAs(progs, RuntimePrograms)) RuntimePrograms = progs; }
+        try { List<string> dirs = [.. Runtimes.Select(r => r.RootDirectory), .. ScoopRoots, ScoopInstallRoot, Paths.BaseDirectory]; var progs = await Task.Run(() => { var inside = RunningPrograms.Inside([.. dirs, .. dirs.Select(Programs.RealPath)]); var shims = RunningPrograms.Inside([Paths.NodeShimDirectory, Programs.RealPath(Paths.NodeShimDirectory)]); return ListPrograms(p => RunningPrograms.RuntimeOf(p) is not null && inside(p) && !shims(p)); }); if (!RunningPrograms.SameAs(progs, RuntimePrograms)) RuntimePrograms = progs; }
         finally { _listingPrograms = false; }
     }
 
@@ -310,6 +310,8 @@ public sealed class AppState : ObservableObject
         ScoopRoots = res.scan; (_installedScoop, _unfinishedScoop, _removableScoop) = (res.pkgs, res.unfin, res.rem);
         IsVcRuntimeMissing = res.Item7; Binaries.ReplaceAll(res.bins); Runtimes.ReplaceAll(res.rts); PhpMissingExtensions = res.Item8;
         OnPropertyChanged(nameof(ScoopRoots)); await RefreshDefaultsAsync();
+        // Keeps the list the shims choose from current, and the shims themselves after KuraTako is updated.
+        if (SwitchesNodeByProject) { var rts = Runtimes.ToList(); await RunIoAsync(() => InstallNodeShims(rts), "無法更新 Node.js 的依專案切換"); }
     }
 
     public async Task<IReadOnlyList<string>> AddCustomDirectoryAsync(string dir)
@@ -415,6 +417,13 @@ public sealed class AppState : ObservableObject
     public Task ClearDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Clear(r), $"已取消預設的 {r.DisplayName()}，新開的終端機會使用 PATH 中的其他版本（如果有）。");
     public Task RepairDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Repair(r), $"已恢復預設的 {r.DisplayName()} 版本。");
     private async Task ChangeDefaultAsync(Action ch, string ok) { if (IsChangingDefault) return; IsChangingDefault = true; try { if (await RunIoAsync(ch, "無法變更預設版本")) Notify(ok); } finally { await RefreshDefaultsAsync(); IsChangingDefault = false; } }
+    public bool SwitchesNodeByProject => DefaultStatus(RuntimeType.Node) is { SwitchesByProject: true };
+    public Task SetNodeProjectSwitchingAsync(bool on)
+    {
+        var rts = Runtimes.ToList();
+        return ChangeDefaultAsync(() => { if (on) InstallNodeShims(rts); RuntimeDefaults.SetProjectSwitching(on); }, on ? "已開啟依專案自動切換。已開啟的終端機與編輯器要重新開啟一次才會生效。" : "已關閉依專案自動切換，node 與 npm 一律使用預設版本。");
+    }
+    private void InstallNodeShims(IReadOnlyList<InstalledRuntime> rts) { NodeShims.Install(Paths, Path.Combine(AppContext.BaseDirectory, "KuraTako.NodeShim.exe")); NodeShims.WriteIndex(Paths, rts); }
     public void SaveSettings(AppSettings s) { Settings = s; try { InstanceRepository.SaveSettings(_settingsFile, s); } catch (Exception e) when (IsIo(e)) { Notify($"無法儲存設定：{e.Message}", true); } }
 
     private async Task RefreshResourcesAsync()
