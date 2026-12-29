@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- node.exe / npm.exe / npx.exe in runtimes\node\shims. Native AOT: it runs in front of every node command, so it must start
+       fast and need no .NET runtime. Always x64: Windows 11 on ARM64 emulates it, and building needs no ARM64 C++ tools.
+       Publishing needs the "Desktop development with C++" workload. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <RootNamespace>KuraTako.NodeShim</RootNamespace>
+    <AssemblyName>KuraTako.NodeShim</AssemblyName>
+    <Description>KuraTako Node.js 版本切換</Description>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StackTraceSupport>false</StackTraceSupport>
+    <ApplicationIcon>..\KuraTako.App\Assets\AppIcon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\KuraTako.Core\KuraTako.Core.csproj" />
+  </ItemGroup>
+
+  <!-- SDKs before 10.0.14's bring an ILCompiler with CVE-2026-111497, which restore rejects (NU1903). -->
+  <Target Name="UsePatchedILCompiler" BeforeTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" Condition="'%(TargetFramework)' == 'net10.0' and $([MSBuild]::VersionLessThan('%(ILCompilerPackVersion)', '10.0.16'))" ILCompilerPackVersion="10.0.16" />
+    </ItemGroup>
+  </Target>
+
+</Project>

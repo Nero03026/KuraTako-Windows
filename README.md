@@ -32,6 +32,7 @@
 ```text
 src/
 ├── KuraTako.Core/        # 平台無關邏輯：模型、引擎驅動、行程管理、執行檔掃描（macOS / Linux 也能編譯與測試）
+├── KuraTako.NodeShim/    # 依專案切換 Node.js 版本的小程式（Native AOT）
 └── KuraTako.App/         # WinUI 3 介面與 Windows 專用功能（Port 佔用查詢、終端機）；僅能在 Windows 上建置
 tests/
 └── KuraTako.Core.Tests/  # xUnit v3 測試
@@ -40,7 +41,7 @@ installer/                # Inno Setup 安裝程式（KuraTako.iss）與發版�
 
 ## 開發
 
-需要 [.NET 10 SDK](https://dotnet.microsoft.com/download)。建置 App 需在 Windows 上安裝 Visual Studio 2026（含「WinUI 應用程式開發」工作負載）或僅使用 .NET SDK。
+需要 [.NET 10 SDK](https://dotnet.microsoft.com/download)。建置 App 需在 Windows 上安裝 Visual Studio 2026（含「WinUI 應用程式開發」與「使用 C++ 的桌面開發」工作負載）；後者用來建置 `KuraTako.NodeShim`，只用 .NET SDK 時也需要。
 
 ```powershell
 dotnet test --project tests/KuraTako.Core.Tests          # 核心測試（任何作業系統）
