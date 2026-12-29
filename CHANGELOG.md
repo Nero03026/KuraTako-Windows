@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### 新增
+- 依專案自動切換 Node.js 版本：在版本中心開啟後，執行 `node`、`npm`、`npx` 會依專案的 `.nvmrc`、`.node-version` 或 `package.json` 的 `engines.node` 使用符合的版本，沒有指定時使用預設版本。終端機、編輯器與腳本都適用，不需要設定 shell。預設關閉
+
 ## [1.0.0] - 2026-12-20
 
 ### 新增

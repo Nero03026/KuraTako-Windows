@@ -76,6 +76,48 @@ public class RuntimeDefaultsTests
     }
 
     [Fact]
+    public void ProjectSwitchingPutsTheShimsAheadOfTheDefault()
+    {
+        var (defaults, env, _, paths) = Setup();
+        env.User["Path"] = @"C:\tools";
+        Assert.Throws<InvalidOperationException>(() => defaults.SetProjectSwitching(true));
+        defaults.SetDefault(Node(TestData.TempDirectory(), "22.22.0"));
+        var without = env.User["Path"];
+
+        TestData.Touch(paths.NodeShimDirectory, "node.exe");
+        TestData.Touch(Path.GetDirectoryName(paths.NodeShimIndexFile)!, NodeShims.IndexFileName);
+        defaults.SetProjectSwitching(true);
+        Assert.Equal($"{paths.NodeShimDirectory};{without}", env.User["Path"]);
+        // The shims are not reported as another Node.js in front of the default.
+        Assert.True(defaults.Status(RuntimeType.Node) is { SwitchesByProject: true, UsesDefault: true, NeedsRepair: false });
+        Assert.False(defaults.Status(RuntimeType.Php).SwitchesByProject);
+
+        // Switching the default and repairing keep the shims first.
+        defaults.SetDefault(Node(TestData.TempDirectory(), "24.1.0"));
+        var scoop = TestData.TempDirectory(); TestData.Touch(scoop, "node.exe");
+        env.User["Path"] = $"{scoop};{env.User["Path"]}";
+        Assert.True(defaults.Status(RuntimeType.Node).NeedsRepair);
+        defaults.Repair(RuntimeType.Node);
+        Assert.StartsWith($"{paths.NodeShimDirectory};{paths.RuntimeLink(RuntimeType.Node)};", env.User["Path"]);
+
+        // Behind the default the shims would never run.
+        env.User["Path"] = $"{paths.RuntimeLink(RuntimeType.Node)};{paths.NodeShimDirectory};{scoop}";
+        Assert.True(defaults.Status(RuntimeType.Node) is { SwitchesByProject: true, ShimsBehindDefault: true, NeedsRepair: true });
+        defaults.Repair(RuntimeType.Node);
+        Assert.True(defaults.Status(RuntimeType.Node) is { ShimsBehindDefault: false, NeedsRepair: false });
+        env.User["Path"] += @";C:\tools";
+
+        defaults.SetProjectSwitching(false);
+        Assert.DoesNotContain("shims", env.User["Path"]);
+        Assert.False(Directory.Exists(paths.NodeShimDirectory));
+        Assert.True(defaults.Status(RuntimeType.Node) is { SwitchesByProject: false, UsesDefault: true });
+
+        defaults.SetProjectSwitching(true);
+        defaults.Clear(RuntimeType.Node);
+        Assert.Equal($"{scoop};C:\\tools", env.User["Path"]);
+    }
+
+    [Fact]
     public void ReportsWhatTheMachinePathPutsFirst()
     {
         var (defaults, env, _, _) = Setup();
