@@ -311,7 +311,11 @@ public sealed class AppState : ObservableObject
         IsVcRuntimeMissing = res.Item7; Binaries.ReplaceAll(res.bins); Runtimes.ReplaceAll(res.rts); PhpMissingExtensions = res.Item8; _shimRuntimes = res.nodes;
         OnPropertyChanged(nameof(ScoopRoots)); await RefreshDefaultsAsync();
         // Keeps the list the shims choose from current, and the shims themselves after KuraTako is updated.
-        if (SwitchesNodeByProject) { var rts = _shimRuntimes; await RunIoAsync(() => InstallNodeShims(rts), "無法更新 Node.js 的依專案切換"); }
+        if (DefaultStatus(RuntimeType.Node) is { IsManaged: true } && await RunIoAsync(() => { InstallNodeShims(); return RuntimeDefaults.AddShims(); }, "無法更新 Node.js 的依專案切換", false))
+        {
+            Notify("node、npm 與 npx 現在會依專案自動切換 Node.js 版本。已開啟的終端機與編輯器要重新開啟一次才會生效。");
+            await RefreshDefaultsAsync();
+        }
     }
 
     public async Task<IReadOnlyList<string>> AddCustomDirectoryAsync(string dir)
@@ -413,19 +417,13 @@ public sealed class AppState : ObservableObject
     private static string DescribeProgress(RuntimeDownloadProgress p) => p.Stage switch { RuntimeDownloadStage.Checksum => "讀取官方公布的 SHA-256…", RuntimeDownloadStage.Downloading when p.Total is { } t and > 0 => $"已下載 {Mb(p.Received)} / {Mb(t)}（{p.Received * 100 / t}%）", RuntimeDownloadStage.Downloading => $"已下載 {Mb(p.Received)}", RuntimeDownloadStage.Verifying => "確認 SHA-256…", RuntimeDownloadStage.Extracting when p.Total is { } t and > 0 => $"解壓縮 {Mb(p.Received)} / {Mb(t)}（{p.Received * 100 / t}%）", RuntimeDownloadStage.Extracting => "解壓縮…", _ => "設定並移到版本資料夾…防毒軟體掃描新檔案時會稍久" };
 
     public async Task RefreshDefaultsAsync() => DefaultStatuses = await RunIoAsync<IReadOnlyDictionary<RuntimeType, RuntimeDefaultStatus>>(() => Enum.GetValues<RuntimeType>().ToDictionary(r => r, RuntimeDefaults.Status), "無法讀取環境變數", new Dictionary<RuntimeType, RuntimeDefaultStatus>());
-    public Task SetDefaultRuntimeAsync(InstalledRuntime r) => ChangeDefaultAsync(() => RuntimeDefaults.SetDefault(r), $"預設的 {r.Runtime.DisplayName()} 已改為 {r.Version}。");
+    public Task SetDefaultRuntimeAsync(InstalledRuntime r) => ChangeDefaultAsync(() => { if (r.Runtime == RuntimeType.Node) InstallNodeShims(); RuntimeDefaults.SetDefault(r); }, $"預設的 {r.Runtime.DisplayName()} 已改為 {r.Version}。");
     public Task ClearDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Clear(r), $"已取消預設的 {r.DisplayName()}，新開的終端機會使用 PATH 中的其他版本（如果有）。");
     public Task RepairDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Repair(r), $"已恢復預設的 {r.DisplayName()} 版本。");
-    private async Task ChangeDefaultAsync(Action ch, string ok) { if (IsChangingDefault) return; IsChangingDefault = true; try { if (await RunIoAsync(ch, "無法變更預設版本")) Notify(ok); } catch (InvalidOperationException e) { Notify($"無法變更預設版本：{e.Message}", true); } finally { await RefreshDefaultsAsync(); IsChangingDefault = false; } }
+    private async Task ChangeDefaultAsync(Action ch, string ok) { if (IsChangingDefault) return; IsChangingDefault = true; try { if (await RunIoAsync(ch, "無法變更預設版本")) Notify(ok); } finally { await RefreshDefaultsAsync(); IsChangingDefault = false; } }
     // Includes Scoop's versions even when its folders are not scanned: the default may be one of them, and it keeps working.
     private IReadOnlyList<InstalledRuntime> _shimRuntimes = [];
-    public bool SwitchesNodeByProject => DefaultStatus(RuntimeType.Node) is { SwitchesByProject: true };
-    public Task SetNodeProjectSwitchingAsync(bool on)
-    {
-        var rts = _shimRuntimes;
-        return ChangeDefaultAsync(() => { if (on) InstallNodeShims(rts); RuntimeDefaults.SetProjectSwitching(on); }, on ? "已開啟依專案自動切換。已開啟的終端機與編輯器要重新開啟一次才會生效。" : "已關閉依專案自動切換，node 與 npm 一律使用預設版本。");
-    }
-    private void InstallNodeShims(IReadOnlyList<InstalledRuntime> rts) { NodeShims.Install(Paths, Path.Combine(AppContext.BaseDirectory, "KuraTako.NodeShim.exe")); NodeShims.WriteIndex(Paths, rts); }
+    private void InstallNodeShims() { NodeShims.Install(Paths, Path.Combine(AppContext.BaseDirectory, "KuraTako.NodeShim.exe")); NodeShims.WriteIndex(Paths, _shimRuntimes); }
     public void SaveSettings(AppSettings s) { Settings = s; try { InstanceRepository.SaveSettings(_settingsFile, s); } catch (Exception e) when (IsIo(e)) { Notify($"無法儲存設定：{e.Message}", true); } }
 
     private async Task RefreshResourcesAsync()

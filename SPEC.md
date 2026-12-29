@@ -117,17 +117,17 @@
   - PATH 最前面加上該版本的目錄；Node.js 另加 npm 的全域 prefix（讀 `node_modules\npm\npmrc` 的 `prefix=`，Scoop 的套件指向 `persist`）。路徑含 `;` 的資料夾無法放進 PATH（加引號後 PowerShell 找不到其中的指令），直接告知使用者。
   - PHP：有 `cli` 資料夾（Scoop 的套件，或 KuraTako 為其他建置啟用了擴充）時把 `PHP_INI_SCAN_DIR` 設為該版本的 `cli;cli\conf.d`，否則清除它，讓官方 ZIP 與 Laragon 的 PHP 讀自己目錄的 `php.ini`；一律清除 `PHPRC`。
 - **專案終端機**：不做。曾實作依專案檔（`.nvmrc`、`package.json` 的 `engines.node`、`composer.json` 的 `require.php` 等）選版本的終端機，使用者回饋用不到，發布前移除（2026-12-19）。要在專案資料夾使用特定版本，用「開啟終端機」的「在資料夾中開啟…」。`VersionRange`（npm 範圍）保留給下載對話框的版本篩選。
-- **依專案自動切換 Node.js** ✅（`NodeProjects`、`NodeShims`、`src/KuraTako.NodeShim`）：與上面移除的專案終端機不同，在任何終端機、編輯器或腳本執行 `node`、`npm`、`npx` 都有效，不必從 KuraTako 開啟。預設關閉，設定預設版本後可在版本中心開啟。PHP 尚未支援。
+- **依專案自動切換 Node.js** ✅（`NodeProjects`、`NodeShims`、`src/KuraTako.NodeShim`）：與上面移除的專案終端機不同，在任何終端機、編輯器或腳本執行 `node`、`npm`、`npx` 都有效，不必從 KuraTako 開啟。設定預設版本後一律啟用，沒有開關（1.1.0 有開關且預設關閉，依使用者意見移除，2026-12-30）；取消預設時一併移除。舊版設定的預設版本，在更新後第一次掃描時把 shims 加到 PATH 中 `current` 的前面，並以通知說明。PHP 尚未支援。
   - 做法：`runtimes\node\shims` 放 shim（同一個程式的三份複本），排在使用者 PATH 的 `current` 前面。沒有採用 shell hook（fnm 的做法）：它要修改 PowerShell 的 profile，對 cmd、IDE 與腳本無效，也可能被執行原則擋下。
   - 從目前的資料夾往上找，最近的優先；同一個資料夾依序看 `.nvmrc`、`.node-version`、`package.json` 的 `engines.node`。`node_modules` 裡的不算（套件的安裝腳本在那裡執行）。無法解讀的 `engines.node` 略過，無法解讀的版本檔則顯示錯誤。
   - 版本檔使用符合的最新版；`engines.node` 只是相容範圍，預設版本符合時就用預設版本。沒有安裝符合的版本時顯示錯誤，不改用其他版本，也不自動下載。
-  - 已安裝的版本由 App 每次掃描後寫入 `runtimes\node\versions.json`，shim 不自己掃描。清單一律包含 Scoop 的版本，關閉 Scoop 掃描時也一樣，因為預設版本可能就是其中之一。在 KuraTako 以外安裝的版本，重新掃描後才會用到；`scoop update` 更新的套件例外，shim 會讀它的 `current` 連結找到新版本。沒有這個檔案時一律使用預設版本，關閉功能後仍在執行的 shim 也因此沒有影響。
+  - 已安裝的版本由 App 每次掃描後寫入 `runtimes\node\versions.json`，shim 不自己掃描。清單一律包含 Scoop 的版本，關閉 Scoop 掃描時也一樣，因為預設版本可能就是其中之一。在 KuraTako 以外安裝的版本，重新掃描後才會用到；`scoop update` 更新的套件例外，shim 會讀它的 `current` 連結找到新版本。沒有這個檔案時一律使用預設版本，取消預設後仍在執行的 shim 也因此沒有影響。
   - shim 把選定版本的資料夾放到子行程 PATH 中 shims 的位置（排在專案的 `node_modules\.bin` 之後；shims 不在 PATH 中或前面有其他 Node.js 時放最前面），所以 npm 腳本與它啟動的程式使用同一個版本。專案指定版本時使用該版本附帶的 npm：`npm install -g npm` 更新的 npm 可能由各版本共用，不一定支援舊的 Node.js。
   - shim 原樣轉送命令列與啟動資訊（包括 Node.js 的 IPC 使用的 `lpReserved2`），所以直接呼叫 `CreateProcessW`。Job Object 讓 shim 被結束時也結束 Node.js，但不包含它再啟動的程式；關閉終端機視窗或登出時例外，讓 Node.js 有時間完成收尾。啟動後 shim 會關閉自己繼承的 handle，否則另一端不會發現 Node.js 關閉了輸出或 IPC。沒有主控台時（背景行程）以 `DETACHED_PROCESS` 啟動，避免跳出視窗。
   - 以 Native AOT 建置，不需要 .NET runtime。一律是 x64，ARM64 的 Windows 11 以模擬執行 shim，真正的 Node.js 仍是原生的。
   - 限制：系統 PATH 中的 Node.js 仍然優先；以 corepack 啟用的 `yarn`、`pnpm` 本身用預設版本執行。
 - **切換預設版本** ✅（新開的終端機使用的版本，`RuntimeDefaults`）：取代 Laragon 的核心功能。
-  - 做法：KuraTako 管理的 junction。`<資料根目錄>\runtimes\<php|node>\current` 指向選定的版本，第一次設定時（先以對話框說明）加到使用者 PATH 最前面；Node.js 另加 `current\bin`，Scoop 版 Node.js 的 npm 全域套件指令在那裡。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。沒有採用 `scoop reset <套件>`：它只支援 Scoop 套件，切換後也要重開終端機。
+  - 做法：KuraTako 管理的 junction。`<資料根目錄>\runtimes\<php|node>\current` 指向選定的版本，第一次設定時（先以對話框說明）加到使用者 PATH 最前面；Node.js 另加 `shims`（依專案切換，排在 `current` 前面）與 `current\bin`，Scoop 版 Node.js 的 npm 全域套件指令在那裡。切換只改 junction，不需要系統管理員權限，已開啟的終端機也立即生效，而且支援所有來源，包括從 Laragon 匯入的資料夾。沒有採用 `scoop reset <套件>`：它只支援 Scoop 套件，切換後也要重開終端機。
   - Scoop 套件的 junction 指向它的 `current`，而不是版本資料夾，`scoop update` 後仍然有效。junction 以 `FSCTL_SET_REPARSE_POINT` 建立（`Platform/UserEnvironment.cs`）：symbolic link 需要系統管理員權限或開發人員模式，junction 不用；只能指向本機資料夾。
   - PHP：使用者的 `PHP_INI_SCAN_DIR` 固定設為 `current\cli;current\cli\conf.d`，切換版本時不用改。Scoop 的 PHP 把 `php.ini` 放在 `cli`；其他建置沒有這個資料夾（KuraTako 為它啟用擴充後才有），PHP 會略過，改讀自己資料夾中的 `php.ini`。`PHPRC` 有設定時提示。
   - PHP 與 Node.js 都設了預設時，兩者的資料夾一起排在使用者 PATH 最前面，彼此的順序不重要，不會互相推擠。

@@ -23,8 +23,8 @@ public sealed record RuntimeDefaultStatus
     public bool IsManaged { get; init; }
     public string? Target { get; init; }
     public bool TargetMissing { get; init; }
-    /// <summary>Node.js only: the shims that pick the version each project asks for are on the PATH.</summary>
-    public bool SwitchesByProject { get; init; }
+    /// <summary>Node.js only: the default was set before KuraTako put its shims on the PATH (<see cref="RuntimeDefaults.AddShims"/>).</summary>
+    public bool ShimsMissing { get; init; }
     /// <summary>The default version comes before the shims on the PATH, so projects do not get theirs.</summary>
     public bool ShimsBehindDefault { get; init; }
     public PathCommand? Effective { get; init; }
@@ -42,28 +42,26 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     private static readonly string[] DefaultExts = [".com", ".exe", ".bat", ".cmd"];
 
     public string LinkDirectory(RuntimeType r) => paths.RuntimeLink(r);
-    public IReadOnlyList<string> PathEntries(RuntimeType r) => r == RuntimeType.Node && SwitchesByProject() ? [paths.NodeShimDirectory, .. BaseEntries(r)] : BaseEntries(r);
+    public IReadOnlyList<string> PathEntries(RuntimeType r) => r == RuntimeType.Node ? [paths.NodeShimDirectory, .. BaseEntries(r)] : BaseEntries(r);
     private string[] BaseEntries(RuntimeType r) => LinkDirectory(r) is var l && r == RuntimeType.Node ? [l, Path.Combine(l, "bin")] : [l];
-    private bool SwitchesByProject() => Normalize(paths.NodeShimDirectory) is var shims && SplitPath(environment.GetUser(PathVariable)).Any(e => string.Equals(NormalizeEntry(e, environment.Expand), shims, StringComparison.OrdinalIgnoreCase));
-    private bool ShimsBehindDefault()
+    private (int Shims, int Default) NodePositions(IEnumerable<string> path)
     {
-        var entries = SplitPath(environment.GetUser(PathVariable)).Select(e => NormalizeEntry(e, environment.Expand)).ToList();
-        int First(string dir) => entries.FindIndex(e => string.Equals(e, Normalize(dir), StringComparison.OrdinalIgnoreCase));
-        return First(paths.NodeShimDirectory) is var shims and >= 0 && BaseEntries(RuntimeType.Node).Any(e => First(e) is var at and >= 0 && at < shims);
+        var entries = path.Select(e => NormalizeEntry(e, environment.Expand)).ToList(); var ours = NormalizeSet(BaseEntries(RuntimeType.Node));
+        return (entries.FindIndex(e => string.Equals(e, Normalize(paths.NodeShimDirectory), StringComparison.OrdinalIgnoreCase)), entries.FindIndex(ours.Contains));
     }
     public string IniScanDirectory => RuntimeTerminal.CliScanDir(LinkDirectory(RuntimeType.Php));
     public static string LinkTarget(InstalledRuntime r) => r is { Source: BinarySource.Scoop, PackageName: { } pkg } && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(r.RootDirectory)) is { } app && Path.GetFileName(app).Equals(pkg, StringComparison.OrdinalIgnoreCase) ? Path.Combine(app, "current") : r.RootDirectory;
     public static InstalledRuntime? Find(IEnumerable<InstalledRuntime> rts, string? prog) => prog is null ? null : rts.FirstOrDefault(r => SamePath(r.ExecutablePath, prog) || SamePath(Path.Combine(LinkTarget(r), r.Runtime.Metadata().Executable), prog));
     public static bool IsWithin(RuntimeDefaultStatus? s, string dir) => s is { IsManaged: true, Target: { } t } && PathSafety.IsWithin(t, dir);
     public void SetDefault(InstalledRuntime r) { var link = LinkDirectory(r.Runtime); Directory.CreateDirectory(Path.GetDirectoryName(link)!); junctions.Delete(link); junctions.Create(link, LinkTarget(r)); Apply(r.Runtime); }
-    /// <summary>Puts the shims ahead of the default Node.js version, or takes them away. <see cref="NodeShims.Install"/> comes first.</summary>
-    public void SetProjectSwitching(bool enabled)
+    /// <summary>Puts the shims right ahead of a default set by an earlier version of KuraTako, and leaves the rest of the PATH alone.</summary>
+    public bool AddShims()
     {
-        if (enabled && !Status(RuntimeType.Node).IsManaged) throw new InvalidOperationException("請先把一個 Node.js 版本設為預設。");
-        var path = environment.GetUser(PathVariable);
-        var updated = enabled ? WithEntriesFirst(path, [paths.NodeShimDirectory, .. BaseEntries(RuntimeType.Node)], environment.Expand, PathEntries(RuntimeType.Php)) : WithoutEntries(path, [paths.NodeShimDirectory], environment.Expand);
-        if (updated != path) { environment.SetUser(PathVariable, updated); environment.Broadcast(); }
-        if (!enabled) NodeShims.Remove(paths);
+        if (!Status(RuntimeType.Node).ShimsMissing) return false;
+        var entries = SplitPath(environment.GetUser(PathVariable)).ToList();
+        entries.Insert(NodePositions(entries).Default, paths.NodeShimDirectory);
+        environment.SetUser(PathVariable, string.Join(';', entries)); environment.Broadcast();
+        return true;
     }
 
     public bool Repair(RuntimeType r) => Status(r).IsManaged && Apply(r);
@@ -78,9 +76,10 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         var target = managed ? junctions.Target(link) : null;
         var cmds = FindCommands(Path.GetFileNameWithoutExtension(exe), normLink, target);
         var ours = cmds.FindIndex(c => string.Equals(Normalize(c.Directory), normLink, StringComparison.OrdinalIgnoreCase));
+        var (shims, first) = rt == RuntimeType.Node && managed ? NodePositions(SplitPath(environment.GetUser(PathVariable))) : (0, 0);
         string? changedIni = null, phprc = null;
         if (rt == RuntimeType.Php) { if (managed && environment.GetUser(IniScanVariable) is var ini && !IsOurIni(ini)) changedIni = ini ?? string.Empty; phprc = environment.GetUser(PhprcVariable) ?? environment.GetMachine(PhprcVariable); }
-        return new() { Runtime = rt, IsManaged = managed, Target = target, SwitchesByProject = rt == RuntimeType.Node && managed && SwitchesByProject(), ShimsBehindDefault = rt == RuntimeType.Node && managed && ShimsBehindDefault(), TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
+        return new() { Runtime = rt, IsManaged = managed, Target = target, ShimsMissing = shims < 0, ShimsBehindDefault = shims > first, TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
     }
 
     public void Clear(RuntimeType rt)
