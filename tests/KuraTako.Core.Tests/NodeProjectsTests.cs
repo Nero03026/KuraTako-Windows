@@ -11,6 +11,7 @@ public class NodeProjectsTests
     [InlineData("v20.11.0", "20.11.0", true)]
     [InlineData("v20.11.0", "20.11.1", false)]
     [InlineData("lts/jod", "22.1.0", true)]
+    [InlineData("lts/lithium", "26.15.1", true)]
     [InlineData("lts/Iron", "22.1.0", false)]
     [InlineData("lts/*", "24.1.0", true)]
     [InlineData("lts/*", "25.1.0", false)]
@@ -87,6 +88,47 @@ public class NodeProjectsTests
         Assert.Throws<NodeShimException>(() => NodeShims.Resolve(node, "node", project));
         NodeShims.Remove(paths);
         Assert.Equal(Path.Combine(node, "current", "node.exe"), NodeShims.Resolve(node, "node", project).Executable);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FollowsScoopUpdatesTheListDoesNotKnow(bool oldVersionRemoved)
+    {
+        var paths = new StoragePaths(TestData.TempDirectory());
+        var app = Path.Combine(TestData.TempDirectory(), "nodejs-lts");
+        var (old, updated, current) = (Path.Combine(app, "24.1.0"), Path.Combine(app, "26.1.0"), Path.Combine(app, "current"));
+        foreach (var root in new[] { updated, paths.RuntimeLink(RuntimeType.Node) }) TestData.Touch(root, "node.exe");
+        if (!oldVersionRemoved) TestData.Touch(old, "node.exe");
+        NodeShims.WriteIndex(paths, [new() { Runtime = RuntimeType.Node, Version = "24.1.0", Source = BinarySource.Scoop, PackageName = "nodejs-lts", RootDirectory = old, ExecutablePath = Path.Combine(old, "node.exe") }]);
+        var node = Path.GetDirectoryName(paths.NodeShimIndexFile)!;
+        string? Target(string link) => link == current ? updated : link == paths.RuntimeLink(RuntimeType.Node) ? current : null;
+        string Run(string project) => NodeShims.Resolve(node, "node", project, Target).Executable;
+
+        var project = TestData.TempDirectory();
+        Write(project, "package.json", """{ "engines": { "node": ">=26" } }""");
+        Assert.Equal(Path.Combine(node, "current", "node.exe"), Run(project));
+        Write(project, ".nvmrc", "26");
+        Assert.Equal(Path.Combine(updated, "node.exe"), Run(project));
+
+        // The default is 26 now, even though the list still says 24.
+        Write(project, ".nvmrc", "24");
+        if (oldVersionRemoved) Assert.Throws<NodeShimException>(() => Run(project)); else Assert.Equal(Path.Combine(old, "node.exe"), Run(project));
+        File.Delete(Path.Combine(project, ".nvmrc"));
+        Write(project, "package.json", """{ "engines": { "node": "24" } }""");
+        if (!oldVersionRemoved) Assert.Equal(Path.Combine(old, "node.exe"), Run(project));
+    }
+
+    [Fact]
+    public void TheVersionTakesTheShimsPlaceInPath()
+    {
+        var root = TestData.TempDirectory();
+        string[] dirs = ["bin", "shims", "other", "v22"]; var (bin, shims, other, v22) = (Path.Combine(root, dirs[0]), Path.Combine(root, dirs[1]), Path.Combine(root, dirs[2]), Path.Combine(root, dirs[3]));
+        TestData.Touch(shims, "node.exe"); TestData.Touch(other, "node.exe");
+        Assert.Equal($"{bin};{v22};{shims};{other}", NodeShims.PathWith([v22], $"{bin};{shims};{other}", shims));
+        Assert.Equal($"{v22};{bin};{other};{shims}", NodeShims.PathWith([v22], $"{bin};{other};{shims}", shims));
+        Assert.Equal($"{v22};{bin}", NodeShims.PathWith([v22], bin, shims));
+        Assert.Equal(v22, NodeShims.PathWith([v22], null, shims));
     }
 
     [Fact]

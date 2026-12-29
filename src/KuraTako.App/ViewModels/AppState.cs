@@ -305,13 +305,13 @@ public sealed class AppState : ObservableObject
             var pkgs = ScoopCatalog.All.Where(p => all.Any(r => ScoopCli.IsInstalled(r, p))).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unfin = ScoopCatalog.All.Where(p => !pkgs.Contains(p.Name) && ScoopCli.IsUnfinished(userRoot, p.Name)).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var rem = ScoopCatalog.All.Where(p => unfin.Contains(p.Name) || ScoopCli.IsInstalled(userRoot, p.Name)).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return (scan, bins, rts, pkgs, unfin, rem, !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vcruntime140.dll")), CheckPhpExtensions(rts));
+            return (scan, bins, rts, pkgs, unfin, rem, !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vcruntime140.dll")), CheckPhpExtensions(rts), nodes: s.AutoScanScoop ? rts : Scanner.ScanRuntimes(all, s.CustomBinaryDirectories));
         });
         ScoopRoots = res.scan; (_installedScoop, _unfinishedScoop, _removableScoop) = (res.pkgs, res.unfin, res.rem);
-        IsVcRuntimeMissing = res.Item7; Binaries.ReplaceAll(res.bins); Runtimes.ReplaceAll(res.rts); PhpMissingExtensions = res.Item8;
+        IsVcRuntimeMissing = res.Item7; Binaries.ReplaceAll(res.bins); Runtimes.ReplaceAll(res.rts); PhpMissingExtensions = res.Item8; _shimRuntimes = res.nodes;
         OnPropertyChanged(nameof(ScoopRoots)); await RefreshDefaultsAsync();
         // Keeps the list the shims choose from current, and the shims themselves after KuraTako is updated.
-        if (SwitchesNodeByProject) { var rts = Runtimes.ToList(); await RunIoAsync(() => InstallNodeShims(rts), "無法更新 Node.js 的依專案切換"); }
+        if (SwitchesNodeByProject) { var rts = _shimRuntimes; await RunIoAsync(() => InstallNodeShims(rts), "無法更新 Node.js 的依專案切換"); }
     }
 
     public async Task<IReadOnlyList<string>> AddCustomDirectoryAsync(string dir)
@@ -416,11 +416,13 @@ public sealed class AppState : ObservableObject
     public Task SetDefaultRuntimeAsync(InstalledRuntime r) => ChangeDefaultAsync(() => RuntimeDefaults.SetDefault(r), $"預設的 {r.Runtime.DisplayName()} 已改為 {r.Version}。");
     public Task ClearDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Clear(r), $"已取消預設的 {r.DisplayName()}，新開的終端機會使用 PATH 中的其他版本（如果有）。");
     public Task RepairDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Repair(r), $"已恢復預設的 {r.DisplayName()} 版本。");
-    private async Task ChangeDefaultAsync(Action ch, string ok) { if (IsChangingDefault) return; IsChangingDefault = true; try { if (await RunIoAsync(ch, "無法變更預設版本")) Notify(ok); } finally { await RefreshDefaultsAsync(); IsChangingDefault = false; } }
+    private async Task ChangeDefaultAsync(Action ch, string ok) { if (IsChangingDefault) return; IsChangingDefault = true; try { if (await RunIoAsync(ch, "無法變更預設版本")) Notify(ok); } catch (InvalidOperationException e) { Notify($"無法變更預設版本：{e.Message}", true); } finally { await RefreshDefaultsAsync(); IsChangingDefault = false; } }
+    // Includes Scoop's versions even when its folders are not scanned: the default may be one of them, and it keeps working.
+    private IReadOnlyList<InstalledRuntime> _shimRuntimes = [];
     public bool SwitchesNodeByProject => DefaultStatus(RuntimeType.Node) is { SwitchesByProject: true };
     public Task SetNodeProjectSwitchingAsync(bool on)
     {
-        var rts = Runtimes.ToList();
+        var rts = _shimRuntimes;
         return ChangeDefaultAsync(() => { if (on) InstallNodeShims(rts); RuntimeDefaults.SetProjectSwitching(on); }, on ? "已開啟依專案自動切換。已開啟的終端機與編輯器要重新開啟一次才會生效。" : "已關閉依專案自動切換，node 與 npm 一律使用預設版本。");
     }
     private void InstallNodeShims(IReadOnlyList<InstalledRuntime> rts) { NodeShims.Install(Paths, Path.Combine(AppContext.BaseDirectory, "KuraTako.NodeShim.exe")); NodeShims.WriteIndex(Paths, rts); }

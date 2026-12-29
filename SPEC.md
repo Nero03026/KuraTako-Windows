@@ -121,9 +121,9 @@
   - 做法：`runtimes\node\shims` 放 shim（同一個程式的三份複本），排在使用者 PATH 的 `current` 前面。沒有採用 shell hook（fnm 的做法）：它要修改 PowerShell 的 profile，對 cmd、IDE 與腳本無效，也可能被執行原則擋下。
   - 從目前的資料夾往上找，最近的優先；同一個資料夾依序看 `.nvmrc`、`.node-version`、`package.json` 的 `engines.node`。`node_modules` 裡的不算（套件的安裝腳本在那裡執行）。無法解讀的 `engines.node` 略過，無法解讀的版本檔則顯示錯誤。
   - 版本檔使用符合的最新版；`engines.node` 只是相容範圍，預設版本符合時就用預設版本。沒有安裝符合的版本時顯示錯誤，不改用其他版本，也不自動下載。
-  - 已安裝的版本由 App 每次掃描後寫入 `runtimes\node\versions.json`，shim 不自己掃描。在 KuraTako 以外安裝的版本，重新掃描後才會用到。沒有這個檔案時一律使用預設版本，關閉功能後仍在執行的 shim 也因此沒有影響。
-  - shim 把選定版本的資料夾放到子行程 PATH 的最前面，所以 npm 腳本與它啟動的程式使用同一個版本。專案指定版本時使用該版本附帶的 npm：`npm install -g npm` 更新的 npm 可能由各版本共用，不一定支援舊的 Node.js。
-  - shim 原樣轉送命令列與啟動資訊（包括 Node.js 的 IPC 使用的 `lpReserved2`），所以直接呼叫 `CreateProcessW`。Job Object 讓 shim 被結束時也結束 Node.js，但不包含它再啟動的程式。
+  - 已安裝的版本由 App 每次掃描後寫入 `runtimes\node\versions.json`，shim 不自己掃描。清單一律包含 Scoop 的版本，關閉 Scoop 掃描時也一樣，因為預設版本可能就是其中之一。在 KuraTako 以外安裝的版本，重新掃描後才會用到；`scoop update` 更新的套件例外，shim 會讀它的 `current` 連結找到新版本。沒有這個檔案時一律使用預設版本，關閉功能後仍在執行的 shim 也因此沒有影響。
+  - shim 把選定版本的資料夾放到子行程 PATH 中 shims 的位置（排在專案的 `node_modules\.bin` 之後；shims 不在 PATH 中或前面有其他 Node.js 時放最前面），所以 npm 腳本與它啟動的程式使用同一個版本。專案指定版本時使用該版本附帶的 npm：`npm install -g npm` 更新的 npm 可能由各版本共用，不一定支援舊的 Node.js。
+  - shim 原樣轉送命令列與啟動資訊（包括 Node.js 的 IPC 使用的 `lpReserved2`），所以直接呼叫 `CreateProcessW`。Job Object 讓 shim 被結束時也結束 Node.js，但不包含它再啟動的程式；關閉終端機視窗或登出時例外，讓 Node.js 有時間完成收尾。啟動後 shim 會關閉自己繼承的 handle，否則另一端不會發現 Node.js 關閉了輸出或 IPC。沒有主控台時（背景行程）以 `DETACHED_PROCESS` 啟動，避免跳出視窗。
   - 以 Native AOT 建置，不需要 .NET runtime。一律是 x64，ARM64 的 Windows 11 以模擬執行 shim，真正的 Node.js 仍是原生的。
   - 限制：系統 PATH 中的 Node.js 仍然優先；以 corepack 啟用的 `yarn`、`pnpm` 本身用預設版本執行。
 - **切換預設版本** ✅（新開的終端機使用的版本，`RuntimeDefaults`）：取代 Laragon 的核心功能。

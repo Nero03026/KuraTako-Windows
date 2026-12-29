@@ -100,6 +100,13 @@ public class RuntimeDefaultsTests
         defaults.Repair(RuntimeType.Node);
         Assert.StartsWith($"{paths.NodeShimDirectory};{paths.RuntimeLink(RuntimeType.Node)};", env.User["Path"]);
 
+        // Behind the default the shims would never run.
+        env.User["Path"] = $"{paths.RuntimeLink(RuntimeType.Node)};{paths.NodeShimDirectory};{scoop}";
+        Assert.True(defaults.Status(RuntimeType.Node) is { SwitchesByProject: true, ShimsBehindDefault: true, NeedsRepair: true });
+        defaults.Repair(RuntimeType.Node);
+        Assert.True(defaults.Status(RuntimeType.Node) is { ShimsBehindDefault: false, NeedsRepair: false });
+        env.User["Path"] += @";C:\tools";
+
         defaults.SetProjectSwitching(false);
         Assert.DoesNotContain("shims", env.User["Path"]);
         Assert.False(Directory.Exists(paths.NodeShimDirectory));

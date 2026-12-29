@@ -25,13 +25,15 @@ public sealed record RuntimeDefaultStatus
     public bool TargetMissing { get; init; }
     /// <summary>Node.js only: the shims that pick the version each project asks for are on the PATH.</summary>
     public bool SwitchesByProject { get; init; }
+    /// <summary>The default version comes before the shims on the PATH, so projects do not get theirs.</summary>
+    public bool ShimsBehindDefault { get; init; }
     public PathCommand? Effective { get; init; }
     public IReadOnlyList<PathCommand> Ahead { get; init; } = [];
     public string? ChangedIniScanDirectory { get; init; }
     public string? Phprc { get; init; }
     public bool UsesDefault => IsManaged && !TargetMissing && Ahead.Count == 0;
     public IEnumerable<PathCommand> MachineAhead => Ahead.Where(a => a.Scope == PathScope.Machine);
-    public bool NeedsRepair => IsManaged && (Ahead.Any(a => a.Scope == PathScope.User) || ChangedIniScanDirectory is not null);
+    public bool NeedsRepair => IsManaged && (Ahead.Any(a => a.Scope == PathScope.User) || ChangedIniScanDirectory is not null || ShimsBehindDefault);
 }
 
 public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environment, IJunctions junctions)
@@ -43,6 +45,12 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     public IReadOnlyList<string> PathEntries(RuntimeType r) => r == RuntimeType.Node && SwitchesByProject() ? [paths.NodeShimDirectory, .. BaseEntries(r)] : BaseEntries(r);
     private string[] BaseEntries(RuntimeType r) => LinkDirectory(r) is var l && r == RuntimeType.Node ? [l, Path.Combine(l, "bin")] : [l];
     private bool SwitchesByProject() => Normalize(paths.NodeShimDirectory) is var shims && SplitPath(environment.GetUser(PathVariable)).Any(e => string.Equals(NormalizeEntry(e, environment.Expand), shims, StringComparison.OrdinalIgnoreCase));
+    private bool ShimsBehindDefault()
+    {
+        var entries = SplitPath(environment.GetUser(PathVariable)).Select(e => NormalizeEntry(e, environment.Expand)).ToList();
+        int First(string dir) => entries.FindIndex(e => string.Equals(e, Normalize(dir), StringComparison.OrdinalIgnoreCase));
+        return First(paths.NodeShimDirectory) is var shims and >= 0 && BaseEntries(RuntimeType.Node).Any(e => First(e) is var at and >= 0 && at < shims);
+    }
     public string IniScanDirectory => RuntimeTerminal.CliScanDir(LinkDirectory(RuntimeType.Php));
     public static string LinkTarget(InstalledRuntime r) => r is { Source: BinarySource.Scoop, PackageName: { } pkg } && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(r.RootDirectory)) is { } app && Path.GetFileName(app).Equals(pkg, StringComparison.OrdinalIgnoreCase) ? Path.Combine(app, "current") : r.RootDirectory;
     public static InstalledRuntime? Find(IEnumerable<InstalledRuntime> rts, string? prog) => prog is null ? null : rts.FirstOrDefault(r => SamePath(r.ExecutablePath, prog) || SamePath(Path.Combine(LinkTarget(r), r.Runtime.Metadata().Executable), prog));
@@ -72,7 +80,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         var ours = cmds.FindIndex(c => string.Equals(Normalize(c.Directory), normLink, StringComparison.OrdinalIgnoreCase));
         string? changedIni = null, phprc = null;
         if (rt == RuntimeType.Php) { if (managed && environment.GetUser(IniScanVariable) is var ini && !IsOurIni(ini)) changedIni = ini ?? string.Empty; phprc = environment.GetUser(PhprcVariable) ?? environment.GetMachine(PhprcVariable); }
-        return new() { Runtime = rt, IsManaged = managed, Target = target, SwitchesByProject = rt == RuntimeType.Node && managed && SwitchesByProject(), TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
+        return new() { Runtime = rt, IsManaged = managed, Target = target, SwitchesByProject = rt == RuntimeType.Node && managed && SwitchesByProject(), ShimsBehindDefault = rt == RuntimeType.Node && managed && ShimsBehindDefault(), TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
     }
 
     public void Clear(RuntimeType rt)
