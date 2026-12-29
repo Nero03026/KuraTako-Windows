@@ -24,7 +24,6 @@ public sealed record ScoopPackage(Product Product, string Name, string Bucket, s
 
 public static class ScoopCatalog
 {
-    public const string InstallScoopCommand = "Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser; Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression";
     public static IReadOnlyList<ScoopPackage> All { get; } =
     [
         new(DatabaseEngineType.MySql, "mysql-lts", "main", "LTS", "官方長期支援版本", Recommended: true),
@@ -221,7 +220,6 @@ public sealed partial class BinaryScanner(StoragePaths paths)
         }
     }
 
-    public IEnumerable<InstalledRuntime> ScanScoopRuntimes(string scoopRoot) => BuildScoopRuntimes(FinishedScoopApps(scoopRoot, RuntimeTypeExtensions.MatchScoopApp));
     private IEnumerable<InstalledRuntime> BuildScoopRuntimes(List<(string App, RuntimeType Kind, string Dir)> apps) => apps.Select(a => InspectRuntime(a.Kind, a.Dir, BinarySource.Scoop, ReadScoopManifestVersion(a.Dir, _manifestCache), _exeCache) is { } r ? r with { PackageName = a.App } : null).OfType<InstalledRuntime>();
     public static List<InstalledRuntime> DetectRuntimes(string directory) => CustomRoot(directory) is { } root ? Enum.GetValues<RuntimeType>().Select(r => InspectRuntime(r, root, BinarySource.Custom, null, null)).OfType<InstalledRuntime>().ToList() : [];
 

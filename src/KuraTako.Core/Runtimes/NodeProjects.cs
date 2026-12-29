@@ -57,7 +57,7 @@ public static class NodeProjects
             using var doc = JsonDocument.Parse(json, new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
             return doc.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("engines", out var e) && e.ValueKind == JsonValueKind.Object && e.TryGetProperty("node", out var n) && n.ValueKind == JsonValueKind.String && n.GetString() is { } s && !string.IsNullOrWhiteSpace(s) ? s.Trim() : null;
         }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; } // the latter: half of a surrogate pair, as in "\ud800"
     }
 }
 
@@ -165,6 +165,14 @@ public static class NodeShims
 
     private static bool HasNode(string directory) => File.Exists(Path.Combine(directory, "node.exe"));
 
+    /// <summary>Everything after the program name, which follows its own rule: up to the closing quote, or to the first blank.</summary>
+    public static string ArgumentTail(string commandLine)
+    {
+        var quoted = false; var i = 0;
+        for (; i < commandLine.Length; i++) { var c = commandLine[i]; if (c == '"') quoted = !quoted; else if (!quoted && c is ' ' or '\t') break; }
+        return commandLine[i..];
+    }
+
     private static NodeLaunch Default(string link, string command)
     {
         var exe = Path.Combine(link, "node.exe");
@@ -187,12 +195,13 @@ public static class NodeShims
         {
             if (!File.Exists(file)) return null;
             using var doc = JsonDocument.Parse(File.ReadAllText(file));
-            return doc.RootElement.GetProperty("versions").EnumerateArray().Select(v => new NodeShimVersion(v.GetProperty("version").GetString()!, v.GetProperty("root").GetString()!, v.GetProperty("link").GetString()!)).ToList();
+            return doc.RootElement.GetProperty("versions").EnumerateArray().Select(v => new NodeShimVersion(v.GetProperty("version").GetString() ?? string.Empty, Folder(v, "root"), Folder(v, "link"))).ToList();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
         { throw new NodeShimException($"無法讀取 {file}：{e.Message}\n請在 KuraTako 的版本中心按「重新掃描」。"); }
     }
 
+    private static string Folder(JsonElement v, string name) => v.GetProperty(name).GetString() is { } p && Path.IsPathFullyQualified(p) && !p.Contains('\0') ? p : throw new InvalidOperationException($"「{name}」不是完整的路徑。");
     private static string? LinkTarget(string link) { try { return new DirectoryInfo(link).LinkTarget; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } }
     private static bool SamePath(string a, string b) => string.Equals(PathSafety.NormalizeFull(a), PathSafety.NormalizeFull(b), PathSafety.PathComparison);
     private static void TryDelete(string file) { try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }

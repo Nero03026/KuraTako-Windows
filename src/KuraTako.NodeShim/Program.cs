@@ -25,7 +25,7 @@ internal static unsafe partial class Program
     private static int Run(NodeLaunch launch)
     {
         // The arguments are passed on exactly as received: taking them apart and quoting them again could change them.
-        var commandLine = $"\"{launch.Executable}\"" + (launch.Script is { } s ? $" \"{s}\"" : string.Empty) + ArgumentTail(new string(GetCommandLineW()));
+        var commandLine = $"\"{launch.Executable}\"" + (launch.Script is { } s ? $" \"{s}\"" : string.Empty) + NodeShims.ArgumentTail(new string(GetCommandLineW()));
 
         // Ctrl+C reaches the program too, which decides what to do with it; the shim only waits. Not SetConsoleCtrlHandler(null, true): the program would inherit that.
         SetConsoleCtrlHandler(&OnConsoleEvent, 1);
@@ -63,14 +63,6 @@ internal static unsafe partial class Program
         if (data != null && size >= sizeof(int) && Unsafe.ReadUnaligned<int>(data) is var count and > 0 && count <= (size - sizeof(int)) / (1 + sizeof(nint)))
             for (var i = 0; i < count; i++) if ((data[sizeof(int) + i] & FOPEN) != 0) handles.Add(Unsafe.ReadUnaligned<nint>(data + sizeof(int) + count + i * sizeof(nint)));
         foreach (var handle in handles) if (handle is not (0 or -1 or -2)) CloseHandle(handle);
-    }
-
-    /// <summary>Everything after the program name, which follows its own rule: up to the closing quote, or to the first blank.</summary>
-    private static string ArgumentTail(string commandLine)
-    {
-        var quoted = false; var i = 0;
-        for (; i < commandLine.Length; i++) { var c = commandLine[i]; if (c == '"') quoted = !quoted; else if (!quoted && c is ' ' or '\t') break; }
-        return commandLine[i..];
     }
 
     private static int Fail(string message)

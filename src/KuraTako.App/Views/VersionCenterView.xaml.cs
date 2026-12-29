@@ -79,7 +79,7 @@ public sealed partial class VersionCenterView : UserControl
         var dl = Ui.Button("從官方網站下載…", async (_, _) => { if (!_state.IsJobRunning && await RuntimeDownloadDialog.ShowAsync(XamlRoot, rt, _state.DownloadFolder(rt), () => _state.LoadReleasesAsync(rt), _state.IsDownloaded) is { } rel) await _state.DownloadRuntimeAsync(rel); }, _state.IsJobRunning ? "另一項安裝或移除作業正在進行" : $"從 {(rt == RuntimeType.Php ? "windows.php.net" : "nodejs.org")} 下載官方版本，放在 KuraTako 的資料夾", $"從官方網站下載 {rt.DisplayName()}", !_state.IsJobRunning);
         var stack = Ui.Stack(spacing: 10, children: [Ui.TwoCol(CardHeader(AppBrushes.Accent(rt), rt.DisplayName(), rts.Count), dl, new(1, GridUnitType.Star), GridLength.Auto)]);
         if (rt == RuntimeType.Php && _state.IsVcRuntimeMissing) { var link = new HyperlinkButton { Content = "前往下載頁面" }; link.Click += (_, _) => Shell.OpenUrl(VcRuntimePage); stack.Children.Add(Ui.Info(InfoBarSeverity.Warning, "找不到 Visual C++ 可轉散發套件", "PHP 需要它才能執行。它的安裝程式需要系統管理員權限，KuraTako 無法代為安裝，請到 Microsoft 的下載頁面取得後自行安裝。", link)); }
-        if (_state.DefaultStatus(rt) is { } st) { foreach (var el in DefaultStatusElements(st)) stack.Children.Add(el); if (rt == RuntimeType.Node) stack.Children.Add(BuildProjectSwitch(st)); }
+        if (_state.DefaultStatus(rt) is { } st) foreach (var el in DefaultStatusElements(st)) stack.Children.Add(el);
         foreach (var r in rts) stack.Children.Add(BuildRuntimeRow(r));
         var progs = new StackPanel { Spacing = 8 }; _programHosts[rt] = progs; FillPrograms(rt, progs); stack.Children.Add(progs);
         if (PackagesExpander(ScoopCatalog.For(rt).ToList(), rts.Count > 0) is { } exp) stack.Children.Add(exp);
@@ -92,26 +92,12 @@ public sealed partial class VersionCenterView : UserControl
         string Desc(PathCommand c) => RuntimeDefaults.Find(_state.Runtimes, c.Program) is { } r ? $"{r.DisplayName}（{c.Program}）" : c.Program;
         InfoBar Warn(string t, string m, string? act = null, Func<Task>? fn = null) => Ui.Info(InfoBarSeverity.Warning, t, m, act is not null && fn is not null ? Ui.Button(act, async (_, _) => await fn(), enabled: !_state.IsChangingDefault) : null);
 
-        if (!st.IsManaged) yield return Ui.Text(st.Effective is { } eff ? $"新開的終端機使用 {Desc(eff)}。把一個版本「設為預設」後，就能在這裡切換新開的終端機使用的版本。" : $"新開的終端機找不到 {rt.Metadata().Executable}。把一個版本「設為預設」，新開的終端機就會使用它。", 0.75);
+        if (!st.IsManaged) yield return Ui.Text((st.Effective is { } eff ? $"新開的終端機使用 {Desc(eff)}。把一個版本「設為預設」後，就能在這裡切換新開的終端機使用的版本。" : $"新開的終端機找不到 {rt.Metadata().Executable}。把一個版本「設為預設」，新開的終端機就會使用它。") + (rt == RuntimeType.Node ? "之後 node、npm 與 npx 也會依專案自動切換版本。" : string.Empty), 0.75);
         else if (st.TargetMissing) yield return Warn("預設版本已不存在", $"預設的 {name} 指向的資料夾已不存在（{st.Target ?? "未知"}），可能已在 KuraTako 以外移除。請把其他版本設為預設，或取消預設。", "取消預設", () => ConfirmClearDefaultAsync(rt));
-        else { var clr = new HyperlinkButton { Content = "取消預設", IsEnabled = !_state.IsChangingDefault, Padding = new(4, 0, 4, 0) }; clr.Click += async (_, _) => await ConfirmClearDefaultAsync(rt); yield return Ui.TwoCol(Ui.Text($"預設版本：{_state.DefaultRuntime(rt)?.DisplayName ?? st.Target}。切換版本後，已開啟的終端機也會立即使用新的版本。", 0.75), clr, new(1, GridUnitType.Star), GridLength.Auto, 8); }
+        else { var clr = new HyperlinkButton { Content = "取消預設", IsEnabled = !_state.IsChangingDefault, Padding = new(4, 0, 4, 0) }; clr.Click += async (_, _) => await ConfirmClearDefaultAsync(rt); yield return Ui.TwoCol(Ui.Text($"預設版本：{_state.DefaultRuntime(rt)?.DisplayName ?? st.Target}。切換版本後，已開啟的終端機也會立即使用新的版本。{(rt == RuntimeType.Node ? "專案的 .nvmrc、.node-version 或 package.json 的 engines.node 指定了版本時，自動使用符合的版本。" : string.Empty)}", 0.75), clr, new(1, GridUnitType.Star), GridLength.Auto, 8); }
         if (st.IsManaged && st.MachineAhead.ToList() is { Count: > 0 } mac) yield return Warn($"系統 PATH 中的 {name} 優先", $"新開的終端機會使用 {Desc(mac[0])}，而不是預設版本。系統 PATH 要有系統管理員權限才能修改，KuraTako 不會變更它。請從系統環境變數的 Path 移除下列資料夾，或關閉加入它們的程式（例如 Laragon）的「加入 PATH」設定：" + string.Concat(mac.Select(c => $"\n•  {c.Directory}")));
-        if (st.NeedsRepair) { List<string> ch = [.. st.Ahead.Where(a => a.Scope == PathScope.User).Select(a => $"使用者 PATH 中的 {a.Directory} 排到了 KuraTako 的資料夾前面")]; if (st.ShimsBehindDefault) ch.Add("預設版本的資料夾排到了「依專案自動切換」的前面，專案指定的版本不會生效"); if (st.ChangedIniScanDirectory is { } ini) ch.Add(ini.Length == 0 ? "PHP_INI_SCAN_DIR 被刪除了" : $"PHP_INI_SCAN_DIR 被改成 {ini}"); yield return Warn("其他程式變更了環境變數", $"{string.Join("；", ch)}。通常是在 KuraTako 以外用 Scoop 安裝、更新或移除了 {name}。", "恢復", () => _state.RepairDefaultRuntimeAsync(rt)); }
+        if (st.NeedsRepair) { List<string> ch = [.. st.Ahead.Where(a => a.Scope == PathScope.User).Select(a => $"使用者 PATH 中的 {a.Directory} 排到了 KuraTako 的資料夾前面")]; if (st.ShimsBehindDefault) ch.Add("預設版本的資料夾排到了依專案切換的資料夾前面，專案指定的版本不會生效"); if (st.ChangedIniScanDirectory is { } ini) ch.Add(ini.Length == 0 ? "PHP_INI_SCAN_DIR 被刪除了" : $"PHP_INI_SCAN_DIR 被改成 {ini}"); yield return Warn("其他程式變更了環境變數", $"{string.Join("；", ch)}。通常是在 KuraTako 以外用 Scoop 安裝、更新或移除了 {name}。", "恢復", () => _state.RepairDefaultRuntimeAsync(rt)); }
         if (st.Phprc is { } phprc) yield return Ui.Info(InfoBarSeverity.Informational, "已設定 PHPRC", $"PHPRC={phprc}：每個 PHP 都會先讀那裡的 php.ini，而不是各版本自己的設定。KuraTako 的「開啟終端機」會略過它。");
-    }
-
-    private Grid BuildProjectSwitch(RuntimeDefaultStatus st)
-    {
-        var toggle = new ToggleSwitch { IsOn = st.SwitchesByProject, IsEnabled = st.IsManaged && !_state.IsChangingDefault, OnContent = "開啟", OffContent = "關閉", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(toggle, "依專案自動切換 Node.js 版本");
-        toggle.Toggled += async (_, _) =>
-        {
-            if (toggle.IsOn == st.SwitchesByProject) return;
-            if (toggle.IsOn && !await Ui.ConfirmAsync(XamlRoot, "依專案自動切換 Node.js 版本？", Ui.Text($"KuraTako 會把這個資料夾加到目前使用者 PATH 的最前面：\n{_state.Paths.NodeShimDirectory}\n\n執行 node、npm 或 npx 時，會從目前的資料夾往上找 .nvmrc、.node-version 或 package.json 的 engines.node，使用符合的版本；都沒有時使用預設版本。專案指定的版本沒有安裝時會顯示錯誤，不會自動下載。\n\n已開啟的終端機與編輯器要重新開啟一次才會生效。", selectable: true), "開啟", primaryDefault: true)) { toggle.IsOn = false; return; }
-            await _state.SetNodeProjectSwitchingAsync(toggle.IsOn);
-        };
-        var text = Ui.Stack(spacing: 2, children: [Ui.Strong("依專案自動切換"), Ui.Text(st.IsManaged ? "依 .nvmrc、.node-version 或 package.json 的 engines.node 選擇版本；沒有指定的專案使用預設版本。" : "把一個版本設為預設後就能開啟。", 0.65, caption: true)]);
-        return Ui.TwoCol(text, toggle, new(1, GridUnitType.Star), GridLength.Auto);
     }
 
     private async Task ConfirmClearDefaultAsync(RuntimeType rt)
