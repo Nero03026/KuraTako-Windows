@@ -5,6 +5,15 @@ namespace KuraTako.Core.Tests;
 
 public class VersionRangeTests
 {
+    [Fact]
+    public void AgreesWithComposerAndNpm()
+    {
+        var rows = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "VersionRangeOracle.txt")).Where(l => !l.StartsWith('#')).Select(l => l.Split('\t')).ToList();
+        var versions = rows[0][1].Split(' ').Select(v => new SemanticVersion(v)).ToArray();
+        Assert.Equal(301, rows.Count);
+        Assert.All(rows.Skip(1), r => Assert.Equal((r[1], r[2]), (r[1], string.Concat(versions.Select(v => VersionRange.Parse(r[1], r[0] == "npm" ? VersionSyntax.Npm : VersionSyntax.Composer)!.Contains(v) ? '1' : '0')))));
+    }
+
     [Theory]
     // A partial version is every release under it; a full one is exact.
     [InlineData("22", "22.0.0 22.11.0", "21.9.9 23.0.0")]

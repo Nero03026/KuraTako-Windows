@@ -35,22 +35,22 @@
     <ProjectReference Include="..\KuraTako.Core\KuraTako.Core.csproj" />
   </ItemGroup>
 
-  <!-- The Node.js shim is a native program of its own, copied to runtimes\node\shims when project switching is turned on.
+  <!-- The shim is a native program of its own, copied to runtimes\<php|node>\shims when a default version is set.
        Published only when its sources changed; always Release and x64 (see its project file). -->
   <PropertyGroup>
-    <NodeShimProject>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\KuraTako.NodeShim\KuraTako.NodeShim.csproj'))</NodeShimProject>
-    <NodeShimOutput>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\KuraTako.NodeShim\bin\shim\'))</NodeShimOutput>
+    <RuntimeShimProject>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\KuraTako.RuntimeShim\KuraTako.RuntimeShim.csproj'))</RuntimeShimProject>
+    <RuntimeShimOutput>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\KuraTako.RuntimeShim\bin\shim\'))</RuntimeShimOutput>
   </PropertyGroup>
   <ItemGroup>
-    <NodeShimSource Include="..\KuraTako.NodeShim\*.cs;..\KuraTako.NodeShim\*.csproj;..\KuraTako.Core\**\*.cs;..\..\Directory.Build.props" Exclude="..\KuraTako.Core\obj\**;..\KuraTako.Core\bin\**" />
+    <RuntimeShimSource Include="..\KuraTako.RuntimeShim\*.cs;..\KuraTako.RuntimeShim\*.csproj;..\KuraTako.Core\**\*.cs;..\..\Directory.Build.props" Exclude="..\KuraTako.Core\obj\**;..\KuraTako.Core\bin\**" />
   </ItemGroup>
-  <Target Name="PublishNodeShim" BeforeTargets="AssignTargetPaths" Inputs="@(NodeShimSource)" Outputs="$(NodeShimOutput)KuraTako.NodeShim.exe" Condition="'$(DesignTimeBuild)' != 'true'">
+  <Target Name="PublishRuntimeShim" BeforeTargets="AssignTargetPaths" Inputs="@(RuntimeShimSource)" Outputs="$(RuntimeShimOutput)KuraTako.RuntimeShim.exe" Condition="'$(DesignTimeBuild)' != 'true'">
     <!-- The native linker is located through vswhere.exe, which Visual Studio does not put on the PATH. -->
-    <Exec Command="set &quot;PATH=$(MSBuildProgramFiles32)\Microsoft Visual Studio\Installer;%PATH%&quot; &amp;&amp; dotnet publish &quot;$(NodeShimProject)&quot; -c Release -o &quot;$(NodeShimOutput.TrimEnd('\'))&quot; --nologo" EnvironmentVariables="Platform=;RuntimeIdentifier=" />
-    <Touch Files="$(NodeShimOutput)KuraTako.NodeShim.exe" />
+    <Exec Command="set &quot;PATH=$(MSBuildProgramFiles32)\Microsoft Visual Studio\Installer;%PATH%&quot; &amp;&amp; dotnet publish &quot;$(RuntimeShimProject)&quot; -c Release -o &quot;$(RuntimeShimOutput.TrimEnd('\'))&quot; --nologo" EnvironmentVariables="Platform=;RuntimeIdentifier=" />
+    <Touch Files="$(RuntimeShimOutput)KuraTako.RuntimeShim.exe" />
   </Target>
-  <Target Name="IncludeNodeShim" AfterTargets="PublishNodeShim" BeforeTargets="AssignTargetPaths">
-    <ItemGroup><Content Include="$(NodeShimOutput)KuraTako.NodeShim.exe" Link="KuraTako.NodeShim.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <Target Name="IncludeRuntimeShim" AfterTargets="PublishRuntimeShim" BeforeTargets="AssignTargetPaths">
+    <ItemGroup><Content Include="$(RuntimeShimOutput)KuraTako.RuntimeShim.exe" Link="KuraTako.RuntimeShim.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
   </Target>
 
 </Project>

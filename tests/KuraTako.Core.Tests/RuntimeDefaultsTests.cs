@@ -47,7 +47,7 @@ public class RuntimeDefaultsTests
         Assert.False(defaults.Status(RuntimeType.Php).IsManaged);
         defaults.SetDefault(php83);
 
-        Assert.Equal($"{link};%USERPROFILE%\\scoop\\shims", env.User["Path"]);
+        Assert.Equal($"{paths.ShimDirectory(RuntimeType.Php)};{link};%USERPROFILE%\\scoop\\shims", env.User["Path"]);
         Assert.Equal($"{link}\\cli;{link}\\cli\\conf.d", env.User["PHP_INI_SCAN_DIR"]);
         Assert.Equal(1, env.Broadcasts);
         var status = defaults.Status(RuntimeType.Php);
@@ -70,7 +70,7 @@ public class RuntimeDefaultsTests
         defaults.SetDefault(node);
 
         var link = paths.RuntimeLink(RuntimeType.Node);
-        Assert.Equal($"{paths.NodeShimDirectory};{link};{Path.Combine(link, "bin")}", env.User["Path"]);
+        Assert.Equal($"{paths.ShimDirectory(RuntimeType.Node)};{link};{Path.Combine(link, "bin")}", env.User["Path"]);
         Assert.False(env.User.ContainsKey("PHP_INI_SCAN_DIR"));
         Assert.True(defaults.Status(RuntimeType.Node).UsesDefault);
     }
@@ -79,11 +79,11 @@ public class RuntimeDefaultsTests
     public void TheShimsStayAheadOfTheDefault()
     {
         var (defaults, env, _, paths) = Setup();
-        var (shims, link) = (paths.NodeShimDirectory, paths.RuntimeLink(RuntimeType.Node));
+        var (shims, link) = (paths.ShimDirectory(RuntimeType.Node), paths.RuntimeLink(RuntimeType.Node));
         env.User["Path"] = @"C:\tools";
-        Assert.False(defaults.AddShims());
+        Assert.False(defaults.AddShims(RuntimeType.Node));
         TestData.Touch(shims, "node.exe");
-        TestData.Touch(Path.GetDirectoryName(paths.NodeShimIndexFile)!, NodeShims.IndexFileName);
+        TestData.Touch(Path.GetDirectoryName(paths.ShimIndexFile(RuntimeType.Node))!, RuntimeShims.IndexFileName);
         defaults.SetDefault(Node(TestData.TempDirectory(), "22.22.0"));
         var expected = $"{shims};{link};{Path.Combine(link, "bin")};C:\\tools";
         Assert.Equal(expected, env.User["Path"]);
@@ -121,9 +121,9 @@ public class RuntimeDefaultsTests
 
         Assert.True(defaults.Status(RuntimeType.Node) is { ShimsMissing: true, NeedsRepair: false });
         Assert.False(defaults.Status(RuntimeType.Php).ShimsMissing);
-        Assert.True(defaults.AddShims());
-        Assert.Equal($"%USERPROFILE%\\bin;{paths.NodeShimDirectory};{link};{Path.Combine(link, "bin")};C:\\tools", env.User["Path"]);
-        Assert.False(defaults.AddShims());
+        Assert.True(defaults.AddShims(RuntimeType.Node));
+        Assert.Equal($"%USERPROFILE%\\bin;{paths.ShimDirectory(RuntimeType.Node)};{link};{Path.Combine(link, "bin")};C:\\tools", env.User["Path"]);
+        Assert.False(defaults.AddShims(RuntimeType.Node));
         Assert.Equal(broadcasts + 1, env.Broadcasts);
     }
 
@@ -172,7 +172,7 @@ public class RuntimeDefaultsTests
         Assert.True(defaults.Repair(RuntimeType.Node));
         Assert.True(defaults.Repair(RuntimeType.Php));
         Assert.Equal(broadcasts + 2, env.Broadcasts);
-        Assert.StartsWith(paths.NodeShimDirectory + ";" + paths.RuntimeLink(RuntimeType.Node) + ";", env.User["Path"]);
+        Assert.StartsWith(paths.ShimDirectory(RuntimeType.Node) + ";" + paths.RuntimeLink(RuntimeType.Node) + ";", env.User["Path"]);
         Assert.Contains($";{scoopNode};", env.User["Path"]);
         Assert.True(defaults.Status(RuntimeType.Node).UsesDefault);
         Assert.False(defaults.Status(RuntimeType.Php).NeedsRepair);
