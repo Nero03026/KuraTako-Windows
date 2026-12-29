@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+### 新增
+- 依專案自動切換 PHP 版本：設定預設的 PHP 後，執行 `php` 會依專案的 `.php-version` 或 `composer.json` 的 `require.php` 使用符合的版本，並載入該版本自己的擴充；沒有指定時使用預設版本。Composer 也適用。更新前已設定預設版本的使用者會自動啟用，已開啟的終端機與編輯器要重新開啟一次
+
 ## [1.2.0] - 2026-12-30
 
 ### 變更
@@ -97,7 +102,8 @@
 - 協定與資料安全邊界：修正 BSON 解析整數溢位、巢狀越界讀取、日期超出範圍、字串缺少 NUL 結尾與無上限遞迴堆疊溢位，以及 OP_MSG 檔頭長度校驗；修正 RESP Bulk 字串長度溢位與結尾 CRLF 檢查
 - 行程與檔案安全邊界：修正 `StartAsync` 取消時洩漏子行程與併發啟動競態、修正 `InstanceRepository.LoadInstances` 因非標準 GUID 資料夾別名重複載入實例、修正 `AnsiText.Strip` 依 ECMA-48 處理非英文字母終止碼、修正 `ScoopCli.SummarizeFailure` 受 PowerShell CLIXML 干擾、修正 MySQL／MariaDB 設定檔路徑雙引號跳脫與 Unicode 換行／控制字元過濾、修正 `BinaryScanner.ScanAsync` 路徑未正規化導致重複項目
 
-[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Nero03026/KuraTako-Windows/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Nero03026/KuraTako-Windows/compare/v0.1.0...v1.0.0

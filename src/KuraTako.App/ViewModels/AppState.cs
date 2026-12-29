@@ -247,7 +247,7 @@ public sealed class AppState : ObservableObject
     public async Task RefreshRuntimeProgramsAsync()
     {
         if (_listingPrograms) return; _listingPrograms = true;
-        try { List<string> dirs = [.. Runtimes.Select(r => r.RootDirectory), .. ScoopRoots, ScoopInstallRoot, Paths.BaseDirectory]; var progs = await Task.Run(() => { var inside = RunningPrograms.Inside([.. dirs, .. dirs.Select(Programs.RealPath)]); var shims = RunningPrograms.Inside([Paths.NodeShimDirectory, Programs.RealPath(Paths.NodeShimDirectory)]); return ListPrograms(p => RunningPrograms.RuntimeOf(p) is not null && inside(p) && !shims(p)); }); if (!RunningPrograms.SameAs(progs, RuntimePrograms)) RuntimePrograms = progs; }
+        try { List<string> dirs = [.. Runtimes.Select(r => r.RootDirectory), .. ScoopRoots, ScoopInstallRoot, Paths.BaseDirectory]; var progs = await Task.Run(() => { var inside = RunningPrograms.Inside([.. dirs, .. dirs.Select(Programs.RealPath)]); var shims = RunningPrograms.Inside([.. Enum.GetValues<RuntimeType>().Select(Paths.ShimDirectory).SelectMany(d => new[] { d, Programs.RealPath(d) })]); return ListPrograms(p => RunningPrograms.RuntimeOf(p) is not null && inside(p) && !shims(p)); }); if (!RunningPrograms.SameAs(progs, RuntimePrograms)) RuntimePrograms = progs; }
         finally { _listingPrograms = false; }
     }
 
@@ -305,15 +305,18 @@ public sealed class AppState : ObservableObject
             var pkgs = ScoopCatalog.All.Where(p => all.Any(r => ScoopCli.IsInstalled(r, p))).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var unfin = ScoopCatalog.All.Where(p => !pkgs.Contains(p.Name) && ScoopCli.IsUnfinished(userRoot, p.Name)).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var rem = ScoopCatalog.All.Where(p => unfin.Contains(p.Name) || ScoopCli.IsInstalled(userRoot, p.Name)).Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return (scan, bins, rts, pkgs, unfin, rem, !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vcruntime140.dll")), CheckPhpExtensions(rts), nodes: s.AutoScanScoop ? rts : Scanner.ScanRuntimes(all, s.CustomBinaryDirectories));
+            return (scan, bins, rts, pkgs, unfin, rem, !File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "vcruntime140.dll")), CheckPhpExtensions(rts), all: s.AutoScanScoop ? rts : Scanner.ScanRuntimes(all, s.CustomBinaryDirectories));
         });
         ScoopRoots = res.scan; (_installedScoop, _unfinishedScoop, _removableScoop) = (res.pkgs, res.unfin, res.rem);
-        IsVcRuntimeMissing = res.Item7; Binaries.ReplaceAll(res.bins); Runtimes.ReplaceAll(res.rts); PhpMissingExtensions = res.Item8; _shimRuntimes = res.nodes;
+        IsVcRuntimeMissing = res.Item7; Binaries.ReplaceAll(res.bins); Runtimes.ReplaceAll(res.rts); PhpMissingExtensions = res.Item8; _shimRuntimes = res.all;
         OnPropertyChanged(nameof(ScoopRoots)); await RefreshDefaultsAsync();
         // Keeps the list the shims choose from current, and the shims themselves after KuraTako is updated.
-        if (DefaultStatus(RuntimeType.Node) is { IsManaged: true } && await RunIoAsync(() => { InstallNodeShims(); return RuntimeDefaults.AddShims(); }, "無法更新 Node.js 的依專案切換", false))
+        List<string> added = [];
+        foreach (var rt in Enum.GetValues<RuntimeType>())
+            if (DefaultStatus(rt) is { IsManaged: true } && await RunIoAsync(() => { InstallShims(rt); return RuntimeDefaults.AddShims(rt); }, $"無法更新 {rt.DisplayName()} 的依專案切換", false)) added.Add(rt.DisplayName());
+        if (added.Count > 0)
         {
-            Notify("node、npm 與 npx 現在會依專案自動切換 Node.js 版本。已開啟的終端機與編輯器要重新開啟一次才會生效。");
+            Notify($"{string.Join(" 與 ", added)} 現在會依專案自動切換版本。已開啟的終端機與編輯器要重新開啟一次才會生效。");
             await RefreshDefaultsAsync();
         }
     }
@@ -417,13 +420,13 @@ public sealed class AppState : ObservableObject
     private static string DescribeProgress(RuntimeDownloadProgress p) => p.Stage switch { RuntimeDownloadStage.Checksum => "讀取官方公布的 SHA-256…", RuntimeDownloadStage.Downloading when p.Total is { } t and > 0 => $"已下載 {Mb(p.Received)} / {Mb(t)}（{p.Received * 100 / t}%）", RuntimeDownloadStage.Downloading => $"已下載 {Mb(p.Received)}", RuntimeDownloadStage.Verifying => "確認 SHA-256…", RuntimeDownloadStage.Extracting when p.Total is { } t and > 0 => $"解壓縮 {Mb(p.Received)} / {Mb(t)}（{p.Received * 100 / t}%）", RuntimeDownloadStage.Extracting => "解壓縮…", _ => "設定並移到版本資料夾…防毒軟體掃描新檔案時會稍久" };
 
     public async Task RefreshDefaultsAsync() => DefaultStatuses = await RunIoAsync<IReadOnlyDictionary<RuntimeType, RuntimeDefaultStatus>>(() => Enum.GetValues<RuntimeType>().ToDictionary(r => r, RuntimeDefaults.Status), "無法讀取環境變數", new Dictionary<RuntimeType, RuntimeDefaultStatus>());
-    public Task SetDefaultRuntimeAsync(InstalledRuntime r) => ChangeDefaultAsync(() => { if (r.Runtime == RuntimeType.Node) InstallNodeShims(); RuntimeDefaults.SetDefault(r); }, $"預設的 {r.Runtime.DisplayName()} 已改為 {r.Version}。");
+    public Task SetDefaultRuntimeAsync(InstalledRuntime r) => ChangeDefaultAsync(() => { InstallShims(r.Runtime); RuntimeDefaults.SetDefault(r); }, $"預設的 {r.Runtime.DisplayName()} 已改為 {r.Version}。");
     public Task ClearDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Clear(r), $"已取消預設的 {r.DisplayName()}，新開的終端機會使用 PATH 中的其他版本（如果有）。");
     public Task RepairDefaultRuntimeAsync(RuntimeType r) => ChangeDefaultAsync(() => RuntimeDefaults.Repair(r), $"已恢復預設的 {r.DisplayName()} 版本。");
     private async Task ChangeDefaultAsync(Action ch, string ok) { if (IsChangingDefault) return; IsChangingDefault = true; try { if (await RunIoAsync(ch, "無法變更預設版本")) Notify(ok); } finally { await RefreshDefaultsAsync(); IsChangingDefault = false; } }
     // Includes Scoop's versions even when its folders are not scanned: the default may be one of them, and it keeps working.
     private IReadOnlyList<InstalledRuntime> _shimRuntimes = [];
-    private void InstallNodeShims() { NodeShims.Install(Paths, Path.Combine(AppContext.BaseDirectory, "KuraTako.NodeShim.exe")); NodeShims.WriteIndex(Paths, _shimRuntimes); }
+    private void InstallShims(RuntimeType rt) { RuntimeShims.Install(Paths, rt, Path.Combine(AppContext.BaseDirectory, "KuraTako.RuntimeShim.exe")); RuntimeShims.WriteIndex(Paths, rt, _shimRuntimes); }
     public void SaveSettings(AppSettings s) { Settings = s; try { InstanceRepository.SaveSettings(_settingsFile, s); } catch (Exception e) when (IsIo(e)) { Notify($"無法儲存設定：{e.Message}", true); } }
 
     private async Task RefreshResourcesAsync()

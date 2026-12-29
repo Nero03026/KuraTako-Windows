@@ -19,4 +19,5 @@
     <ProjectReference Include="..\..\src\KuraTako.Core\KuraTako.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup><None Update="VersionRangeOracle.txt" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>

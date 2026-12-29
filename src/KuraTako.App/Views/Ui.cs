@@ -50,12 +50,14 @@ public static class RuntimeInstallDialog
 
 public static class RuntimeDefaultDialog
 {
+    public static string Commands(RuntimeType rt) => rt == RuntimeType.Php ? "php" : "node、npm 與 npx";
+    public static string ProjectFiles(RuntimeType rt) => rt == RuntimeType.Php ? ".php-version 或 composer.json 的 require.php" : ".nvmrc、.node-version 或 package.json 的 engines.node";
     public static Task<bool> ShowAsync(XamlRoot root, InstalledRuntime rt, IReadOnlyList<string> pathEntries)
     {
         var t = rt.Runtime;
-        var details = Ui.Stack(spacing: 8, children: [Ui.Bullet("PATH", $"把 KuraTako 的資料夾加到最前面：\n{string.Join("\n", pathEntries)}\n" + (t == RuntimeType.Node ? "shims 依專案選擇版本，current 指向你選的預設版本，其中的 bin 放 Scoop 版 Node.js 的 npm 全域套件指令。" : "這個資料夾指向你選的版本。"))]);
+        var details = Ui.Stack(spacing: 8, children: [Ui.Bullet("PATH", $"把 KuraTako 的資料夾加到最前面：\n{string.Join("\n", pathEntries)}\n" + (t == RuntimeType.Node ? "shims 依專案選擇版本，current 指向你選的預設版本，其中的 bin 放 Scoop 版 Node.js 的 npm 全域套件指令。" : "shims 依專案選擇版本，current 指向你選的預設版本。"))]);
         if (t == RuntimeType.Php) details.Children.Add(Ui.Bullet("PHP_INI_SCAN_DIR", "設為這個資料夾的 cli 設定資料夾：Scoop 的 PHP 把 php.ini 放在那裡，KuraTako 啟用的擴充也寫在那裡；其他 PHP 另外讀自己資料夾中的 php.ini。"));
-        if (t == RuntimeType.Node) details.Children.Add(Ui.Bullet("依專案自動切換", "執行 node、npm 或 npx 時，從目前的資料夾往上找 .nvmrc、.node-version 或 package.json 的 engines.node，使用符合的版本；都沒有時使用預設版本。指定的版本沒有安裝時會顯示錯誤，不會自動下載。"));
+        details.Children.Add(Ui.Bullet("依專案自動切換", $"執行 {Commands(t)} 時，從目前的資料夾往上找 {ProjectFiles(t)}，使用符合的版本；都沒有時使用預設版本。指定的版本沒有安裝時會顯示錯誤，不會自動下載。"));
         return Ui.ConfirmAsync(root, $"把 {rt.DisplayName} 設為預設？", Ui.Stack(spacing: 16, children: [Ui.Text("第一次設定預設版本時，KuraTako 會變更目前使用者的環境變數，之後切換版本都不用再改："), Ui.Card(details, "CardBackgroundFillColorSecondaryBrush", new(14, 12, 14, 12), 6), Ui.Text($"現在已開啟的終端機與程式（例如 VS Code）要重新開啟一次，才會讀到新的 PATH；之後切換版本，已開啟的終端機也會立即生效。系統 PATH 中的 {t.DisplayName()} 仍然優先，KuraTako 會在版本中心列出來。", 0.75)]), "設為預設", primaryDefault: true);
     }
 }
