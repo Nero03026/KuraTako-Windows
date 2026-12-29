@@ -1,15 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- node.exe / npm.exe / npx.exe in runtimes\node\shims. Native AOT: it runs in front of every node command, so it must start
+  <!-- php.exe in runtimes\php\shims, and node.exe / npm.exe / npx.exe in runtimes\node\shims. Native AOT: it runs in front of every php and node command, so it must start
        fast and need no .NET runtime. Always x64: Windows 11 on ARM64 emulates it, and building needs no ARM64 C++ tools.
        Publishing needs the "Desktop development with C++" workload. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <RootNamespace>KuraTako.NodeShim</RootNamespace>
-    <AssemblyName>KuraTako.NodeShim</AssemblyName>
-    <Description>KuraTako Node.js 版本切換</Description>
+    <RootNamespace>KuraTako.RuntimeShim</RootNamespace>
+    <AssemblyName>KuraTako.RuntimeShim</AssemblyName>
+    <Description>KuraTako PHP 與 Node.js 版本切換</Description>
     <PublishAot>true</PublishAot>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>

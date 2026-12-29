@@ -3,9 +3,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using KuraTako.Core.Runtimes;
 
-namespace KuraTako.NodeShim;
+namespace KuraTako.RuntimeShim;
 
-/// <summary>Runs the Node.js version the current project asks for, and otherwise behaves as if it were that program.</summary>
+/// <summary>Runs the PHP or Node.js version the current project asks for, and otherwise behaves as if it were that program.</summary>
 internal static unsafe partial class Program
 {
     private static int Main()
@@ -14,18 +14,19 @@ internal static unsafe partial class Program
         {
             var self = Environment.ProcessPath!;
             var shims = Path.GetDirectoryName(self)!;
-            var launch = NodeShims.Resolve(Path.GetDirectoryName(shims)!, Path.GetFileNameWithoutExtension(self), Environment.CurrentDirectory);
+            var launch = RuntimeShims.Resolve(Path.GetDirectoryName(shims)!, Path.GetFileNameWithoutExtension(self), Environment.CurrentDirectory);
             // What the program starts in turn (npm scripts, npm.cmd) uses the same version, without going through a shim again.
-            if (launch.PathEntries.Count > 0) Environment.SetEnvironmentVariable("PATH", NodeShims.PathWith(launch.PathEntries, Environment.GetEnvironmentVariable("PATH"), shims));
+            if (launch.PathEntries.Count > 0) Environment.SetEnvironmentVariable("PATH", RuntimeShims.PathWith(launch.PathEntries, Environment.GetEnvironmentVariable("PATH"), shims, Path.GetFileName(launch.Executable)));
+            if (launch.IniScan is { } scan) Environment.SetEnvironmentVariable(RuntimeDefaults.IniScanVariable, scan.Replace(Environment.GetEnvironmentVariable(RuntimeDefaults.IniScanVariable)));
             return Run(launch);
         }
-        catch (Exception e) when (e is NodeShimException or IOException or UnauthorizedAccessException) { return Fail(e.Message); }
+        catch (Exception e) when (e is ShimException or IOException or UnauthorizedAccessException) { return Fail(e.Message); }
     }
 
-    private static int Run(NodeLaunch launch)
+    private static int Run(ShimLaunch launch)
     {
         // The arguments are passed on exactly as received: taking them apart and quoting them again could change them.
-        var commandLine = $"\"{launch.Executable}\"" + (launch.Script is { } s ? $" \"{s}\"" : string.Empty) + NodeShims.ArgumentTail(new string(GetCommandLineW()));
+        var commandLine = $"\"{launch.Executable}\"" + (launch.Script is { } s ? $" \"{s}\"" : string.Empty) + RuntimeShims.ArgumentTail(new string(GetCommandLineW()));
 
         // Ctrl+C reaches the program too, which decides what to do with it; the shim only waits. Not SetConsoleCtrlHandler(null, true): the program would inherit that.
         SetConsoleCtrlHandler(&OnConsoleEvent, 1);

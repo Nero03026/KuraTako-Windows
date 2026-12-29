@@ -23,7 +23,7 @@ public sealed record RuntimeDefaultStatus
     public bool IsManaged { get; init; }
     public string? Target { get; init; }
     public bool TargetMissing { get; init; }
-    /// <summary>Node.js only: the default was set before KuraTako put its shims on the PATH (<see cref="RuntimeDefaults.AddShims"/>).</summary>
+    /// <summary>The default was set before KuraTako put its shims on the PATH (<see cref="RuntimeDefaults.AddShims"/>).</summary>
     public bool ShimsMissing { get; init; }
     /// <summary>The default version comes before the shims on the PATH, so projects do not get theirs.</summary>
     public bool ShimsBehindDefault { get; init; }
@@ -42,12 +42,12 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     private static readonly string[] DefaultExts = [".com", ".exe", ".bat", ".cmd"];
 
     public string LinkDirectory(RuntimeType r) => paths.RuntimeLink(r);
-    public IReadOnlyList<string> PathEntries(RuntimeType r) => r == RuntimeType.Node ? [paths.NodeShimDirectory, .. BaseEntries(r)] : BaseEntries(r);
+    public IReadOnlyList<string> PathEntries(RuntimeType r) => [paths.ShimDirectory(r), .. BaseEntries(r)];
     private string[] BaseEntries(RuntimeType r) => LinkDirectory(r) is var l && r == RuntimeType.Node ? [l, Path.Combine(l, "bin")] : [l];
-    private (int Shims, int Default) NodePositions(IEnumerable<string> path)
+    private (int Shims, int Default) Positions(RuntimeType r, IEnumerable<string> path)
     {
-        var entries = path.Select(e => NormalizeEntry(e, environment.Expand)).ToList(); var ours = NormalizeSet(BaseEntries(RuntimeType.Node));
-        return (entries.FindIndex(e => string.Equals(e, Normalize(paths.NodeShimDirectory), StringComparison.OrdinalIgnoreCase)), entries.FindIndex(ours.Contains));
+        var entries = path.Select(e => NormalizeEntry(e, environment.Expand)).ToList(); var ours = NormalizeSet(BaseEntries(r));
+        return (entries.FindIndex(e => string.Equals(e, Normalize(paths.ShimDirectory(r)), StringComparison.OrdinalIgnoreCase)), entries.FindIndex(ours.Contains));
     }
     public string IniScanDirectory => RuntimeTerminal.CliScanDir(LinkDirectory(RuntimeType.Php));
     public static string LinkTarget(InstalledRuntime r) => r is { Source: BinarySource.Scoop, PackageName: { } pkg } && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(r.RootDirectory)) is { } app && Path.GetFileName(app).Equals(pkg, StringComparison.OrdinalIgnoreCase) ? Path.Combine(app, "current") : r.RootDirectory;
@@ -55,11 +55,11 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     public static bool IsWithin(RuntimeDefaultStatus? s, string dir) => s is { IsManaged: true, Target: { } t } && PathSafety.IsWithin(t, dir);
     public void SetDefault(InstalledRuntime r) { var link = LinkDirectory(r.Runtime); Directory.CreateDirectory(Path.GetDirectoryName(link)!); junctions.Delete(link); junctions.Create(link, LinkTarget(r)); Apply(r.Runtime); }
     /// <summary>Puts the shims right ahead of a default set by an earlier version of KuraTako, and leaves the rest of the PATH alone.</summary>
-    public bool AddShims()
+    public bool AddShims(RuntimeType r)
     {
-        if (!Status(RuntimeType.Node).ShimsMissing) return false;
+        if (!Status(r).ShimsMissing) return false;
         var entries = SplitPath(environment.GetUser(PathVariable)).ToList();
-        entries.Insert(NodePositions(entries).Default, paths.NodeShimDirectory);
+        entries.Insert(Positions(r, entries).Default, paths.ShimDirectory(r));
         environment.SetUser(PathVariable, string.Join(';', entries)); environment.Broadcast();
         return true;
     }
@@ -76,7 +76,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         var target = managed ? junctions.Target(link) : null;
         var cmds = FindCommands(Path.GetFileNameWithoutExtension(exe), normLink, target);
         var ours = cmds.FindIndex(c => string.Equals(Normalize(c.Directory), normLink, StringComparison.OrdinalIgnoreCase));
-        var (shims, first) = rt == RuntimeType.Node && managed ? NodePositions(SplitPath(environment.GetUser(PathVariable))) : (0, 0);
+        var (shims, first) = managed ? Positions(rt, SplitPath(environment.GetUser(PathVariable))) : (0, 0);
         string? changedIni = null, phprc = null;
         if (rt == RuntimeType.Php) { if (managed && environment.GetUser(IniScanVariable) is var ini && !IsOurIni(ini)) changedIni = ini ?? string.Empty; phprc = environment.GetUser(PhprcVariable) ?? environment.GetMachine(PhprcVariable); }
         return new() { Runtime = rt, IsManaged = managed, Target = target, ShimsMissing = shims < 0, ShimsBehindDefault = shims > first, TargetMissing = managed && (target is null || !File.Exists(Path.Combine(target, exe))), Effective = cmds.FirstOrDefault(), Ahead = managed && ours >= 0 ? cmds.GetRange(0, ours) : [], ChangedIniScanDirectory = changedIni, Phprc = string.IsNullOrWhiteSpace(phprc) ? null : phprc };
@@ -90,7 +90,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
         if (rt == RuntimeType.Php && IsOurIni(environment.GetUser(IniScanVariable))) { environment.SetUser(IniScanVariable, ScoopIniScanDir(Status(rt).Effective)); changed = true; }
         if (changed) environment.Broadcast();
         junctions.Delete(LinkDirectory(rt));
-        if (rt == RuntimeType.Node) NodeShims.Remove(paths);
+        RuntimeShims.Remove(paths, rt);
     }
 
     public bool RemoveVariablesInside(string dir)
@@ -144,7 +144,7 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
     {
         var exts = SplitPath(environment.GetMachine("PATHEXT")).Select(e => e.Trim().ToLowerInvariant()).Where(e => e.StartsWith('.')).ToArray();
         if (exts.Length == 0) exts = DefaultExts;
-        List<PathCommand> found = []; HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase) { Normalize(paths.NodeShimDirectory) }; // the shims stand for the default version right behind them
+        List<PathCommand> found = []; HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase) { Normalize(paths.ShimDirectory(RuntimeType.Php)), Normalize(paths.ShimDirectory(RuntimeType.Node)) }; // the shims stand for the default version right behind them
         foreach (var (scope, val) in (ReadOnlySpan<(PathScope, string?)>)[(PathScope.Machine, environment.GetMachine(PathVariable)), (PathScope.User, environment.GetUser(PathVariable))])
             foreach (var entry in SplitPath(val))
             {
@@ -169,7 +169,8 @@ public sealed class RuntimeDefaults(StoragePaths paths, IUserEnvironment environ
 public static class RuntimeTerminal
 {
     internal static string CliScanDir(string phpRoot) { var cli = Path.Combine(phpRoot, "cli"); return $"{cli};{Path.Combine(cli, "conf.d")}"; }
-    public static string? PhpIniScanDirectory(InstalledRuntime php) => Directory.Exists(Path.Combine(php.RootDirectory, "cli")) ? CliScanDir(php.RootDirectory) : null;
+    public static string? PhpIniScanDirectory(InstalledRuntime php) => PhpIniScanDirectory(php.RootDirectory);
+    internal static string? PhpIniScanDirectory(string phpRoot) => Directory.Exists(Path.Combine(phpRoot, "cli")) ? CliScanDir(phpRoot) : null;
     public static string WindowTitle(InstalledRuntime r) => $"KuraTako · {r.DisplayName}";
     public static IReadOnlyList<string> PathEntries(InstalledRuntime r) => r.Runtime == RuntimeType.Node && NpmGlobalPrefix(r.RootDirectory) is { } p && !string.Equals(p, r.RootDirectory, StringComparison.OrdinalIgnoreCase) ? [r.RootDirectory, p] : [r.RootDirectory];
 

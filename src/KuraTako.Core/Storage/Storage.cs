@@ -94,8 +94,8 @@ namespace KuraTako.Core.Storage
         public string RuntimesDirectory => Path.Combine(BaseDirectory, "runtimes");
         public string DownloadsDirectory => Path.Combine(CacheDirectory, "downloads");
         public string RuntimeLink(RuntimeType r) => Path.Combine(RuntimesDirectory, r.Metadata().Id, "current");
-        public string NodeShimDirectory => Path.Combine(RuntimesDirectory, RuntimeType.Node.Metadata().Id, "shims");
-        public string NodeShimIndexFile => Path.Combine(RuntimesDirectory, RuntimeType.Node.Metadata().Id, Runtimes.NodeShims.IndexFileName);
+        public string ShimDirectory(RuntimeType r) => Path.Combine(RuntimesDirectory, r.Metadata().Id, "shims");
+        public string ShimIndexFile(RuntimeType r) => Path.Combine(RuntimesDirectory, r.Metadata().Id, Runtimes.RuntimeShims.IndexFileName);
         public InstanceDirectoryLayout InstanceLayout(Guid id) => new(Path.Combine(InstancesDirectory, id.ToString("D")));
         public string ManagedBinaryDirectory(DatabaseEngineType e, string version) => ManagedDirectory(e.Metadata().Id, version);
         public string ManagedRuntimeDirectory(RuntimeType r, string folderName) => ManagedDirectory(r.Metadata().Id, folderName);
